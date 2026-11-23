@@ -1,0 +1,356 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2025-2026, the FIRE-PFN authors.
+"""In-place, memory-bounded context encoding for very long contexts (no-grad inference only).
+
+The backbone (pre-norm residual blocks, one mixer each, no MLP) computes
+
+    r_0 = x,   r_k = r_{k-1} + mixer_k(LN_k(r_{k-1})),   out = LN_f(r_K)
+
+(the block's `residual = hidden + residual` is exactly this). `backbone_inplace` runs it on ONE
+(B, L, D) buffer that holds r and is updated in place, segment by segment: every mixer reads
+LN_k(r_{k-1}) one segment at a time (the norm is row-local) and adds its output straight into the
+buffer. The only full-length tensor is the buffer itself; everything else is per segment.
+
+The mixers' existing segmented paths (hydra2._forward_segmented etc.) already bound the per-segment
+temporaries but still materialize full-length inputs/outputs; the versions here differ in that:
+  - inputs come from `src(s, e)` (LN of the buffer rows) instead of a full-length tensor,
+  - outputs are added into the buffer as soon as no later read needs the old rows,
+  - the bidirectional scans (Hydra2, GatedDeltaNet) no longer keep a full-length forward-output
+    buffer for the backward pass: pass 1 stores only the forward state at each segment start
+    (plus the segment's last forward output row); pass 2, going backwards, recomputes the
+    segment's forward scan from that state. ~1 extra forward scan per segment.
+Arithmetic per position follows the original paths (same dtypes, same order of the fw+bw add), so
+results match them up to kernel nondeterminism.
+"""
+from __future__ import annotations
+
+import os
+
+import torch
+import torch.nn.functional as F
+from einops import repeat
+
+
+def infer_segment_rows() -> int:
+    """Sequence-segment length for memory-bounded inference over very long contexts.
+
+    Without gradients, the backbone mixers (Hydra2, GatedDeltaNetBranch, RowLinearAttentionBranch)
+    process sequences longer than this in segments, carrying the recurrent state (scans) or the
+    global sums (linear attention) across segments; a mixer's transient memory is then bounded by
+    one segment instead of growing with the context. Override with FIREPFN_INFER_SEG_ROWS; 0
+    disables.
+    """
+    return int(os.environ.get("FIREPFN_INFER_SEG_ROWS", 262144))
+
+
+def use_segmented_inference(seqlen: int) -> bool:
+    seg = infer_segment_rows()
+    return seg > 0 and seqlen > seg and not torch.is_grad_enabled()
+
+
+def stream_ctx_rows() -> int:
+    """Contexts longer than this are encoded by the streaming path; 0 disables it."""
+    return int(os.environ.get("FIREPFN_STREAM_CTX_ROWS", 262144))
+
+
+def stream_chunk_elems() -> int:
+    """Element budget of one encoder row chunk's (B, n, K + C, D) token tensor."""
+    return int(os.environ.get("FIREPFN_STREAM_CHUNK_ELEMS", 2**30))
+
+
+def stream_summary_rows():
+    """If set, the encoder's column summaries use this many random context rows (approximation)."""
+    v = os.environ.get("FIREPFN_STREAM_SUMMARY_ROWS")
+    return int(v) if v else None
+
+
+class phase:
+    """`with phase("name"):` prints synchronized wall time and peak memory of the block when
+    FIREPFN_STREAM_PROFILE=1 (no-op otherwise)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.on = os.environ.get("FIREPFN_STREAM_PROFILE") == "1"
+
+    def __enter__(self):
+        if self.on:
+            import time
+            torch.cuda.synchronize()
+            self.t0 = time.perf_counter()
+        return self
+
+    def __exit__(self, *exc):
+        if self.on:
+            import time
+            torch.cuda.synchronize()
+            print(f"[stream] {self.name:28s} {time.perf_counter() - self.t0:8.2f} s   "
+                  f"alloc {torch.cuda.memory_allocated() / 2**30:6.1f} GB  peak {torch.cuda.max_memory_allocated() / 2**30:6.1f} GB",
+                  flush=True)
+        return False
+
+
+def token_buffer_fits(nbytes: int) -> bool:
+    """Whether the streaming context path can afford the encoder's full token buffer (nbytes)
+    instead of recomputing it per summary pass. FIREPFN_STREAM_TOKEN_BUDGET_GB sets the budget
+    explicitly (0 = always recompute); otherwise it is the memory still free for this process --
+    device free memory, or FIREPFN_GPU_CAP_GB (an emulated smaller card) minus what is allocated
+    -- less a margin for the encoder/backbone working sets."""
+    v = os.environ.get("FIREPFN_STREAM_TOKEN_BUDGET_GB")
+    if v is not None and v != "":
+        return nbytes <= float(v) * 2**30
+    allocated = torch.cuda.memory_allocated()
+    free_dev, _ = torch.cuda.mem_get_info()
+    free = free_dev + torch.cuda.memory_reserved() - allocated
+    cap = os.environ.get("FIREPFN_GPU_CAP_GB")
+    if cap:
+        free = min(free, float(cap) * 2**30 - allocated)
+    return nbytes * 1.1 + 12 * 2**30 <= free
+
+
+def query_chunk_rows() -> int:
+    """predict_from_cache processes query rows in chunks of this size; 0 disables chunking."""
+    return int(os.environ.get("FIREPFN_QUERY_CHUNK_ROWS", 16384))
+
+
+def _clone_state(st):
+    if st is None:
+        return None
+    if isinstance(st, torch.Tensor):
+        return st.clone()
+    if isinstance(st, dict):
+        return {k: _clone_state(v) for k, v in st.items()}
+    if isinstance(st, (tuple, list)):
+        return type(st)(_clone_state(v) for v in st)
+    return st
+
+
+# ---------------------------------------------------------------------- #
+#  Hydra2 (bidirectional Mamba-3 SISO scan)
+# ---------------------------------------------------------------------- #
+
+def _hydra2_inputs(m, src, L, s, e):
+    """hydra2._segment_inputs with the input rows taken from src (halo for the symmetric conv)."""
+    p = m.d_conv // 2
+    hs, he = max(0, s - p), min(L, e + p)
+    uh = src(hs, he)
+    z_xBC_angles = m.in_proj(uh)
+    z, xBC, angles = torch.split(
+        z_xBC_angles,
+        [m.d_inner, m.d_inner + 2 * (2 * m.ngroups * m.d_state), m.num_rope_angles],
+        dim=-1,
+    )
+    xBC = m.act(m.conv1d(xBC.transpose(1, 2)).transpose(1, 2))
+    a, b = s - hs, s - hs + (e - s)
+    z, xBC, angles = z[:, a:b], xBC[:, a:b], angles[:, a:b]
+    x, BC = torch.split(xBC, [m.d_inner, 2 * (2 * m.ngroups * m.d_state)], dim=-1)
+    us = uh[:, a:b]
+    return dict(z=z, x=x, BC=BC, angles=angles,
+                dd_dt=m.dt_proj(us), dd_A=m.A_proj(us), trap=m.trap_proj(us))
+
+
+@torch.no_grad()
+def hydra2_stream(m, src, buf, seg):
+    from firepfn.model.hydra2 import _gated_norm_int32_safe
+    L = buf.shape[1]
+    starts = list(range(0, L, seg))
+    fw_state_at, fw_last = {}, {}
+    state = None
+    for s in starts:                                   # pass 1: forward states only
+        e = min(L, s + seg)
+        inp = _hydra2_inputs(m, src, L, s, e)
+        fw_state_at[s] = _clone_state(state)
+        yf, state = m._scan_direction(inp, "fw", state)
+        fw_last[s] = yf[:, -1:].clone()
+        del inp, yf
+    del state
+    pending = None
+    bw_state, bw_next = None, None                     # bw_next: bw output at position e
+    for s in reversed(starts):                         # pass 2: recompute fw, run bw, emit
+        e = min(L, s + seg)
+        inp = _hydra2_inputs(m, src, L, s, e)          # reads rows [s-p, e+p): before writing e..
+        if pending is not None:
+            ps, pe, po = pending
+            buf[:, ps:pe] += po
+            pending = None
+        yf, _ = m._scan_direction(inp, "fw", fw_state_at.pop(s))
+        prev = fw_last[s - seg] if s > 0 else torch.zeros_like(yf[:, :1])
+        ysum = torch.cat([prev, yf[:, :-1]], dim=1)    # position i <- fw[i-1]
+        del yf
+        yb, bw_state = m._scan_direction(inp, "bw", bw_state)
+        yb = torch.flip(yb, dims=(1,))                 # bw[s:e] in original order
+        nxt = bw_next if bw_next is not None else torch.zeros_like(yb[:, :1])
+        ysum += torch.cat([yb[:, 1:], nxt], dim=1)     # position i <- bw[i+1]
+        bw_next = yb[:, :1].clone()
+        del yb
+        x_og = inp["x"]
+        D_scale = F.linear(x_og, m.fc_D.weight, bias=m.D)
+        skip = x_og * repeat(D_scale, "b l h -> b l (h p)", p=m.headdim)
+        y = _gated_norm_int32_safe(m.norm, ysum + skip, inp["z"])
+        pending = (s, e, m.out_proj(y))
+        del inp, ysum, skip, y
+    ps, pe, po = pending
+    buf[:, ps:pe] += po
+
+
+# ---------------------------------------------------------------------- #
+#  Row linear attention (global sums only)
+# ---------------------------------------------------------------------- #
+
+@torch.no_grad()
+def linattn_stream(m, src, buf, seg):
+    """RowLinearAttentionBranch._forward_segmented with src input and in-place accumulation."""
+    B, L, D = buf.shape
+    S = K_sum = None
+    for s in range(0, L, seg):
+        _, K, V = m._qkvg(src(s, min(L, s + seg)), need_q=False)
+        dS = torch.matmul(K.float().transpose(-2, -1), V.float())
+        dK = K.float().sum(dim=2, keepdim=True)
+        S = dS if S is None else S + dS
+        K_sum = dK if K_sum is None else K_sum + dK
+        dt = torch.matmul(K[..., :1, :].transpose(-2, -1), V[..., :1, :]).dtype
+        kdt = K.dtype
+        del K, V, dS, dK
+    S, K_sum = S.to(dt), K_sum.to(kdt)
+    if m.eps_z_rel is not None:
+        z_all = torch.cat([(m._qkvg(src(s, min(L, s + seg)), need_kv=False)[0] * K_sum).sum(-1, keepdim=True)
+                           for s in range(0, L, seg)], dim=2)
+        z_floor = m.eps_z_rel * z_all.float().median()
+        del z_all
+    else:
+        z_floor = m.eps_z
+    for s in range(0, L, seg):
+        Q = m._qkvg(src(s, min(L, s + seg)), need_kv=False)[0]
+        Z = (Q * K_sum).sum(dim=-1, keepdim=True).clamp(min=z_floor)
+        O = m.out_norm(torch.matmul(Q, S) / Z)
+        n = O.shape[2]
+        buf[:, s:s + n] += m.o_proj(O.transpose(1, 2).contiguous().view(B, n, D))
+        del Q, Z, O
+
+
+# ---------------------------------------------------------------------- #
+#  Gated DeltaNet (bidirectional via batch doubling in the original)
+# ---------------------------------------------------------------------- #
+
+@torch.no_grad()
+def gdn_stream(m, src, buf, seg):
+    from firepfn.model.deltanet import _SegmentState
+    B, L, _ = buf.shape
+    seg = min(seg, m._gdn_rows_per_segment(B))
+    starts = list(range(0, L, seg))
+    layer_idx = m.gdn.layer_idx
+    if layer_idx is None:
+        m.gdn.layer_idx = 0
+    try:
+        fw_state_at, fw_last = {}, {}
+        st = _SegmentState()
+        for s in starts:
+            e = min(L, s + seg)
+            fw_state_at[s] = _clone_state(st.state)
+            o = m.gdn(src(s, e), past_key_values=st, use_cache=True)[0]
+            fw_last[s] = o[:, -1:].clone()
+            del o
+        del st
+        bw = _SegmentState()
+        bw_next = None
+        for s in reversed(starts):
+            e = min(L, s + seg)
+            u = src(s, e)                              # GDN reads only rows [s, e)
+            fst = _SegmentState()
+            fst.state = fw_state_at.pop(s)
+            of = m.gdn(u, past_key_values=fst, use_cache=True)[0]
+            prev = fw_last[s - seg] if s > 0 else torch.zeros_like(of[:, :1])
+            out = torch.cat([prev, of[:, :-1]], dim=1)
+            del of, fst
+            ob = torch.flip(m.gdn(torch.flip(u, dims=(1,)), past_key_values=bw, use_cache=True)[0], dims=(1,))
+            nxt = bw_next if bw_next is not None else torch.zeros_like(ob[:, :1])
+            out += torch.cat([ob[:, 1:], nxt], dim=1)
+            bw_next = ob[:, :1].clone()
+            del ob, u
+            buf[:, s:e] += out
+            del out
+    finally:
+        m.gdn.layer_idx = layer_idx
+
+
+# ---------------------------------------------------------------------- #
+#  Cross-attention over a long context (predict)
+# ---------------------------------------------------------------------- #
+
+def use_streamed_cross_attn(n_ctx: int) -> bool:
+    thr = stream_ctx_rows()
+    return thr > 0 and n_ctx > thr and not torch.is_grad_enabled()
+
+
+@torch.no_grad()
+def cross_attn_streamed(q, context, norm_kv, k_proj, v_proj, key_rows=65536, max_score_elems=2**28):
+    """softmax(q K^T / sqrt(d)) V with K, V = k_proj/v_proj(norm_kv(context)) built one key chunk
+    at a time (exact; online softmax in fp32). The unchunked path materializes norm_kv(context)
+    (fp32) plus full K and V -- ~8 KB per context row at width 1024 -- on every cross-attention
+    call. q: (B, H, Nq, d) already scaled (length temperature); context: (B, Nc, D).
+    Returns (B, H, Nq, d) in q's dtype."""
+    B, H, Nq, d = q.shape
+    Nc = context.shape[1]
+    qf = q.float() * (d ** -0.5)
+    m = torch.full((B, H, Nq), float("-inf"), device=q.device)
+    l = torch.zeros((B, H, Nq), device=q.device)
+    acc = torch.zeros((B, H, Nq, d), device=q.device)
+    cq = max(1, max_score_elems // max(B * H * key_rows, 1))
+    for ks in range(0, Nc, key_rows):
+        kv = norm_kv(context[:, ks:ks + key_rows])
+        n = kv.shape[1]
+        k = k_proj(kv).view(B, n, H, d).transpose(1, 2).float()
+        v = v_proj(kv).view(B, n, H, d).transpose(1, 2).float()
+        del kv
+        for qs in range(0, Nq, cq):
+            qe = min(Nq, qs + cq)
+            s = torch.matmul(qf[:, :, qs:qe], k.transpose(-2, -1))                 # (B, H, cq, n)
+            m_old = m[:, :, qs:qe]
+            m_new = torch.maximum(m_old, s.amax(dim=-1))
+            p = torch.exp(s - m_new.unsqueeze(-1))
+            del s
+            corr = torch.exp(m_old - m_new)
+            l[:, :, qs:qe] = l[:, :, qs:qe] * corr + p.sum(dim=-1)
+            acc[:, :, qs:qe] = acc[:, :, qs:qe] * corr.unsqueeze(-1) + torch.matmul(p, v)
+            m[:, :, qs:qe] = m_new
+            del p
+        del k, v
+    return (acc / l.unsqueeze(-1)).to(q.dtype)
+
+
+# ---------------------------------------------------------------------- #
+#  Backbone
+# ---------------------------------------------------------------------- #
+
+def supports_inplace(backbone) -> bool:
+    from firepfn.model.backbone import Backbone
+    return isinstance(backbone, Backbone)
+
+
+@torch.no_grad()
+def backbone_inplace(backbone, buf, seg, out_fn=None):
+    """buf (B, L, D) fp32 = backbone input; on return buf holds out_fn(LN_f(r_K)) (or LN_f(r_K)).
+    out_fn maps a segment of the final-norm output to the cached representation (context_proj);
+    it must keep the width D."""
+    assert supports_inplace(backbone)
+    L = buf.shape[1]
+    for bi, block in enumerate(backbone.blocks):
+        norm = block.norm
+
+        def src(s, e, norm=norm):
+            return norm(buf[:, s:e].to(dtype=norm.weight.dtype))
+
+        kind = block.mixer.kind
+        mixer = getattr(block.mixer, kind)
+        with phase(f"backbone block{bi}[{kind}]"):
+            if kind == "ssm":
+                hydra2_stream(mixer, src, buf, seg)
+            elif kind == "attn":
+                linattn_stream(mixer, src, buf, seg)
+            else:
+                gdn_stream(mixer, src, buf, seg)
+    nf = backbone.norm_f
+    with phase("norm_f + context_proj"):
+        for s in range(0, L, seg):
+            h = nf(buf[:, s:s + seg].to(dtype=nf.weight.dtype))
+            buf[:, s:s + seg] = out_fn(h) if out_fn is not None else h
+    return buf

@@ -1,0 +1,319 @@
+{
+ "adamw_lr": 0.0001,
+ "aggregate_k_gradients": 8,
+ "attn_s_norm_penalty_mult": 3.0,
+ "backbone_router": null,
+ "balanced": false,
+ "batch_size": 32,
+ "batch_size_per_gp_sample": 4,
+ "bptt": 10240,
+ "bptt_extra_samples": null,
+ "canonical_y_encoder": false,
+ "categorical_feature_p": 0.2,
+ "cell_fourier_features": 8,
+ "cell_fourier_sigma": 1.0,
+ "cell_nan_flag": true,
+ "center_logits": true,
+ "checkpoint_load_file": "hydrapfn/trained_models/hydrapfn7_124_kumo_large_last_known_good.cpkt",
+ "checkpoint_save_file": "hydrapfn/trained_models/hydrapfn7_131_124_ctx100.cpkt",
+ "col_affine": false,
+ "col_drop_empty_features": true,
+ "col_dropout": 0.0,
+ "col_feature_group": "same",
+ "col_feature_group_size": 3,
+ "col_ff_factor": 2,
+ "col_interleave_k": 3,
+ "col_interleaved": true,
+ "col_label_add": true,
+ "col_max_classes": 10,
+ "col_nhead": 8,
+ "col_num_blocks": 3,
+ "col_num_cls": 4,
+ "col_num_inds": 128,
+ "col_recompute": true,
+ "col_recompute_min_elems": 850000000,
+ "col_ssmax": "qassmax-mlp-elementwise",
+ "col_target_aware": true,
+ "col_zero_init": false,
+ "cross_attention_mode": "single",
+ "cross_attn_len_temp": true,
+ "cross_attn_wd": 0.2,
+ "ctx_bucket_schedule": {
+  "p_tabicl_per_bucket": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "seed": 131
+ },
+ "differentiable": true,
+ "differentiable_hps_as_style": false,
+ "differentiable_hyperparameters": {
+  "prior_bag_exp_weights_1": {
+   "distribution": "uniform",
+   "min": 1000000.0,
+   "max": 1000001.0
+  },
+  "num_layers": {
+   "distribution": "meta_trunc_norm_log_scaled",
+   "max_mean": 6,
+   "min_mean": 1,
+   "round": true,
+   "lower_bound": 2
+  },
+  "prior_mlp_hidden_dim": {
+   "distribution": "meta_trunc_norm_log_scaled",
+   "max_mean": 130,
+   "min_mean": 5,
+   "round": true,
+   "lower_bound": 4
+  },
+  "prior_mlp_dropout_prob": {
+   "distribution": "meta_beta",
+   "scale": 0.9,
+   "min": 0.1,
+   "max": 5.0
+  },
+  "noise_std": {
+   "distribution": "meta_trunc_norm_log_scaled",
+   "max_mean": 0.3,
+   "min_mean": 0.0001,
+   "round": false,
+   "lower_bound": 0.0
+  },
+  "init_std": {
+   "distribution": "meta_trunc_norm_log_scaled",
+   "max_mean": 10.0,
+   "min_mean": 0.01,
+   "round": false,
+   "lower_bound": 0.0
+  },
+  "num_causes": {
+   "distribution": "meta_trunc_norm_log_scaled",
+   "max_mean": 12,
+   "min_mean": 1,
+   "round": true,
+   "lower_bound": 1
+  },
+  "is_causal": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    true,
+    false
+   ]
+  },
+  "pre_sample_weights": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    true,
+    false
+   ]
+  },
+  "y_is_effect": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    true,
+    false
+   ]
+  },
+  "prior_mlp_activations": {
+   "distribution": "meta_choice_mixed",
+   "choice_values": [
+    "<MagicMock name='mock.nn.modules.activation.Tanh' id='23432187961152'>",
+    "<MagicMock name='mock.nn.modules.linear.Identity' id='23431949914272'>",
+    "<MagicMock name='mock.nn.modules.activation.ReLU' id='23431949914320'>"
+   ]
+  },
+  "block_wise_dropout": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    true,
+    false
+   ]
+  },
+  "sort_features": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    true,
+    false
+   ]
+  },
+  "in_clique": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    true,
+    false
+   ]
+  },
+  "sampling": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    "normal",
+    "mixed"
+   ]
+  },
+  "pre_sample_causes": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    true,
+    false
+   ]
+  },
+  "outputscale": {
+   "distribution": "meta_trunc_norm_log_scaled",
+   "max_mean": 10.0,
+   "min_mean": 1e-05,
+   "round": false,
+   "lower_bound": 0
+  },
+  "lengthscale": {
+   "distribution": "meta_trunc_norm_log_scaled",
+   "max_mean": 10.0,
+   "min_mean": 1e-05,
+   "round": false,
+   "lower_bound": 0
+  },
+  "noise": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    1e-05,
+    0.0001,
+    0.01
+   ]
+  },
+  "multiclass_type": {
+   "distribution": "meta_choice",
+   "choice_values": [
+    "value",
+    "rank"
+   ]
+  }
+ },
+ "dist_cond": false,
+ "dist_cond_lr_mult": 1.0,
+ "done_part_in_training": 0.8425,
+ "dropout": 0.0,
+ "dynamic_batch_size": false,
+ "efficient_eval_masking": true,
+ "emsize": 1024,
+ "epochs": 250,
+ "eval_every_n_epochs": 10,
+ "eval_positions": [
+  972
+ ],
+ "flexible": true,
+ "grad_clip_max": 1.0,
+ "kill_switch_relative_drop_thresh": 0.05,
+ "kumo_categorical": true,
+ "kumo_frozen": true,
+ "kumo_group_size": 3,
+ "kumo_input_norm": true,
+ "kumo_num_blocks": 6,
+ "kumo_num_frequencies": 32,
+ "kumo_num_heads": 4,
+ "kumo_num_inds": 256,
+ "kumo_pretrained": "hydrapfn/trained_models/kumo_tabular/large_classifier_v1.0.1.pt",
+ "kumo_row_gate_hidden": 64,
+ "layer_pattern": [
+  "ssm",
+  "ssm",
+  "attn",
+  "ssm",
+  "deltanet",
+  "attn"
+ ],
+ "linattn_qk_wd": 0.2,
+ "loss_label_smoothing": 0.01,
+ "lr": 0.0001,
+ "max_eval_pos": 8193,
+ "max_num_classes": 10,
+ "min_eval_pos": 200,
+ "min_group_accept_fraction": 0.0,
+ "mix_activations": true,
+ "model_type": "hydrapfn8",
+ "multiclass_loss_type": "nono",
+ "multiclass_type": "rank",
+ "nan_prob_a_reason": 0.0,
+ "nan_prob_no_reason": 0.0,
+ "nan_prob_unknown_reason": 0.0,
+ "nan_prob_unknown_reason_reason_prior": 1.0,
+ "new_mlp_per_example": true,
+ "nhead": 4,
+ "nhid_factor": 2,
+ "nlayers": 10,
+ "noise_type": "Gaussian",
+ "normalize_by_used_features": true,
+ "normalize_ignore_label_too": true,
+ "normalize_to_ranking": false,
+ "normalize_with_sqrt": false,
+ "num_categorical_features_sampler_a": -1.0,
+ "num_classes": 10,
+ "num_features": 100,
+ "num_features_used": "<function <lambda>.<locals>.<lambda> at 0x154fad178a40>",
+ "num_steps": 32,
+ "outlier_loss_window": 0,
+ "output_multiclass_ordered_p": 0.0,
+ "perm_reg_lam": 0,
+ "prior_filter": true,
+ "prior_filter_min_classes": 2,
+ "prior_mix_granularity": "step",
+ "prior_mlp_scale_weights_sqrt": true,
+ "prior_tabicl_ctx_tie": null,
+ "prior_tabicl_prob": 1.0,
+ "prior_type": "prior_bag",
+ "random_feature_rotation": true,
+ "recompute_attn": true,
+ "resume_epoch": 0,
+ "rolling_checkpoint_every_n_steps": 0,
+ "rotate_normalized_labels": true,
+ "row_ssmax": "qassmax-mlp-elementwise",
+ "runname": "hydrapfn7_131_124_ctx100",
+ "s_norm_penalty_coef": 0.01,
+ "sampling": "mixed",
+ "save_every_n_epochs": 10,
+ "schedule_epochs": 250,
+ "seq_len_used": 50,
+ "set_value_to_nan": 0.1,
+ "spike_capture_max": 5,
+ "spike_capture_thresh": 100.0,
+ "ssm_config": {
+  "rope_fraction": 0.0,
+  "d_state": 64,
+  "expand": 2
+ },
+ "tabarena_lite_eval": true,
+ "tabicl_allow_act_warping": false,
+ "tabicl_aug": null,
+ "tabicl_batch_size_per_gp": 4,
+ "tabicl_cauchy_dag_offset": 0.0,
+ "tabicl_filter_unpredictable_datasets": true,
+ "tabicl_filter_unpredictable_graphs": true,
+ "tabicl_graph_noise": false,
+ "tabicl_max_features": 100,
+ "tabicl_max_n_nodes": 32,
+ "tabicl_max_train_size": 8193,
+ "tabicl_min_features": 1,
+ "tabicl_min_n_nodes": 2,
+ "tabicl_min_train_size": 200,
+ "tabicl_n_jobs": 4,
+ "tabicl_pin_across_microsteps": false,
+ "tabicl_prior_device": "cpu",
+ "tabicl_prior_type": "graph_scm",
+ "tabicl_seq_len_per_gp": false,
+ "tabpfn_categorical_like_tabicl": true,
+ "tabpfn_num_classes_like_tabicl": true,
+ "tabpfn_pin_across_microsteps": false,
+ "total_available_time_in_s": null,
+ "train_mixed_precision": true,
+ "use_col_embedding": true,
+ "use_muon": false,
+ "use_tabicl_prior": true,
+ "verbose": false,
+ "warmup_epochs": 5,
+ "weight_decay": 0.02
+}

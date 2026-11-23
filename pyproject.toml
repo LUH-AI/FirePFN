@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fire-pfn"
+dynamic = ["version"]
+description = "FIRE-PFN: tabular foundation model -- frozen Kumo-Tabular row encoder + bidirectional SSM / linear-attention backbone"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+# Own code BSD-3-Clause; files with third-party code keep Apache-2.0 / MIT (see THIRD_PARTY_LICENSES.md).
+license = "BSD-3-Clause AND Apache-2.0 AND MIT"
+license-files = ["LICENSE", "NOTICE", "AUTHORS", "LICENSES/*"]
+authors = [{ name = "The FIRE-PFN authors" }]
+dependencies = [
+    "torch>=2.9.1",
+    "numpy>=1.26",
+    "scikit-learn>=1.4",
+    "einops",
+    "flash-linear-attention>=0.4.1",
+    # Mamba-3 kernels: mamba-ssm >= 2.3.2 (install the release wheel matching torch/CUDA, see README).
+    "mamba-ssm>=2.3.2",
+]
+
+[project.optional-dependencies]
+train = [
+    "tabicl==2.2.0",   # TabICLv2 graph_scm prior (firepfn/train/_tabicl_dataset.py builds on its internals)
+    "huggingface-hub",  # pretrained Kumo-Tabular encoder for stage 1
+    "wandb>=0.25",
+]
+# TabArena evaluation, runtime scaling, paper tables/plots. TabArena itself is not on PyPI:
+# pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=tabarena"
+eval = [
+    "pandas>=2.0",
+    "matplotlib>=3.8",
+    "openml>=0.15",
+    "adjustText>=1.0",
+]
+
+[project.urls]
+Repository = "https://github.com/LUH-AI/FIRE-PFN"
+
+[tool.setuptools.dynamic]
+version = { attr = "firepfn.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["firepfn*"]
