@@ -2,8 +2,9 @@
 # Copyright (c) 2025-2026, the FIRE-PFN authors.
 """Leaderboard, tables and plots from result CSVs (one row per model and split).
 
-TabArena (``tabarena``): every result CSV given is loaded (later files win on duplicate
-(model, split) rows); a split is one (task, repeat, fold). A model without a valid ROC AUC /
+Benchmarks (``benchmark``; TabArena, TALENT, BeyondArena, RamanBench -- same protocol for all):
+every result CSV given is loaded (later files win on duplicate (model, split) rows); a split is
+one (task, repeat, fold). A model without a valid ROC AUC /
 TabArena error on a split (crash, timeout, class limit) gets the reference model's
 (RandomForest's) scores for that split -- the usual convention of TabArena-style leaderboards --
 and the imputation counts are reported. Runtimes are compared only on the tasks every model ran
@@ -11,7 +12,8 @@ itself. Outputs: leaderboard (CSV + LaTeX), imputation report, per-task coverage
 
 Runtime (``runtime``): the time / memory scaling grid from the runtime CSVs.
 
-    python -m firepfn.eval.analysis tabarena --results results/tabarena/*.csv --out out/tabarena
+    python -m firepfn.eval.analysis benchmark --results results/tabarena/*.csv --out out/tabarena
+    python -m firepfn.eval.analysis benchmark --results results/talent/*.csv --out out/talent
     python -m firepfn.eval.analysis runtime --results results/runtime/*.csv --out out/runtime
 """
 from __future__ import annotations
@@ -193,7 +195,7 @@ def leaderboard_latex(board: pd.DataFrame) -> str:
 #  CLI
 # ---------------------------------------------------------------------------------------------- #
 
-def run_tabarena(files, out: Path, reference="RandomForest", max_imputed_pct=None,
+def run_benchmark(files, out: Path, reference="RandomForest", max_imputed_pct=None,
                  exclude=(), runtime_tasks="common"):
     from firepfn.eval import plots
 
@@ -231,7 +233,8 @@ def run_tabarena(files, out: Path, reference="RandomForest", max_imputed_pct=Non
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    ta = sub.add_parser("tabarena", help="TabArena leaderboard, tables and plots")
+    ta = sub.add_parser("benchmark", aliases=["tabarena"],
+                        help="leaderboard, tables and plots of one benchmark")
     ta.add_argument("--results", nargs="+", required=True, type=Path,
                     help="result CSVs (later files win on duplicate rows)")
     ta.add_argument("--out", required=True, type=Path)
@@ -245,9 +248,9 @@ def main(argv=None):
     rt.add_argument("--out", required=True, type=Path)
     args = ap.parse_args(argv)
 
-    if args.cmd == "tabarena":
-        run_tabarena(args.results, args.out, args.reference, args.max_imputed_pct, args.exclude,
-                     args.runtime_tasks)
+    if args.cmd in ("benchmark", "tabarena"):
+        run_benchmark(args.results, args.out, args.reference, args.max_imputed_pct, args.exclude,
+                      args.runtime_tasks)
     else:
         from firepfn.eval import plots
         plots.runtime_scaling(args.results, args.out)

@@ -37,7 +37,9 @@ Every other file in `firepfn/` is original work under BSD-3-Clause.
 ## Result data
 
 `results/` holds per-split results produced by the FIRE-PFN authors with this evaluation
-harness, for FIRE-PFN and the baselines (numbers only; no third-party code or weights).
+harness, for FIRE-PFN and the baselines on TabArena, TALENT, BeyondArena and RamanBench, plus the
+runtime scaling grid (numbers only; no third-party code, weights or benchmark data). Task and
+dataset names identify the benchmarks' public tasks.
 
 ## Model weights
 

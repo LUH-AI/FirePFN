@@ -29,5 +29,11 @@ Decided (2026-11-22): name **FIRE-PFN** (package `firepfn`, distribution `fire-p
       (FIRE-PFN = 131 e140) to 1.8e-15; TabArena-Lite smoke on B300 matches the paper rows (|dAUC| <= 1.7e-4).
       Open: hardware statement "one NVIDIA B300" for all shipped results (README) -- confirm;
       `dev/build_results.py` regenerates `results/` from the research outputs.
+- [ ] Results for TALENT (200 tasks), BeyondArena (98) and RamanBench (21) added 2026-11-23 to
+      `results/<benchmark>/` (dev/build_results.py); analysis subcommand `benchmark` (alias
+      `tabarena`). dev/check_analysis.py: all 4 benchmarks == research analysis (max 7.1e-15).
+      Results only, no runner for these three. Open: which GPU ran these benchmarks (no hardware
+      column) -- the README no longer claims "one NVIDIA B300"; state the hardware in the paper.
+      TabArena baselines gained 9 TabPFNv2.5 splits (task 363691) from the gap-fill pool.
 - [ ] Paper plots in the research repo use 133 e110 as FIRE-PFN (display_names.py); switch to 131 e140.
 - [ ] Classifier defaults: decide after the v2_eval pool (f_classif_sub, len_temp_max_ctx, extra_trees_fast).

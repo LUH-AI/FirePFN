@@ -63,16 +63,34 @@ python -m firepfn.eval.tabarena run --model-path fire-pfn.ckpt --output my_resul
 python -m firepfn.eval.runtime --model-path fire-pfn.ckpt --n-features 20 --output my_results/runtime_f20.csv
 
 # leaderboard (CSV + LaTeX) and plots; your rows replace the shipped FIRE-PFN rows of the same name
-python -m firepfn.eval.analysis tabarena --results results/tabarena/*.csv my_results/tabarena.csv --out out/tabarena
+python -m firepfn.eval.analysis benchmark --results results/tabarena/*.csv my_results/tabarena.csv --out out/tabarena
 python -m firepfn.eval.analysis runtime --results results/runtime/*.csv my_results/runtime_f*.csv --out out/runtime
 ```
 
-`results/` holds the per-split results of the paper: FIRE-PFN and the baselines (CatBoost,
+`results/` holds the per-split results of the paper for FIRE-PFN and the baselines (CatBoost,
 XGBoost, RandomForest, TabPFNv2.5, TabPFN 3.5 Fast, TabICLv1/v2, TabDPT 1.3, Kumo-Tabular Small,
-Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness on one NVIDIA B300. Splits a
-method could not run (out of memory, time limit, class limit) are filled with RandomForest's scores,
-as on the TabArena leaderboard; the analysis reports how many. Baselines are not run by this
-package.
+Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
+
+| Directory | Benchmark | Classification tasks | Splits per task |
+|---|---|---|---|
+| `results/tabarena/` | TabArena (OpenML suite 457) | 38 | 3 folds x up to 3 repeats |
+| `results/talent/` | TALENT | 200 | 1 |
+| `results/beyondarena/` | BeyondArena (random, grouped and temporal splits) | 98 | up to 5 repeats x 3 folds |
+| `results/ramanbench/` | RamanBench | 21 | 3 folds |
+| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 16M rows) | -- | -- |
+
+Splits a method could not run (out of memory, time limit, class limit) are filled with
+RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The same
+`benchmark` analysis works for every benchmark directory:
+
+```bash
+for B in tabarena talent beyondarena ramanbench; do
+  python -m firepfn.eval.analysis benchmark --results results/$B/*.csv --out out/$B
+done
+```
+
+This package runs FIRE-PFN on TabArena and the runtime grid; it does not run the baselines, and
+it ships results only (no runner) for TALENT, BeyondArena and RamanBench.
 
 ## License
 

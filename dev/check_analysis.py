@@ -1,4 +1,4 @@
-"""Release analysis on results/tabarena == research analysis (FIRE-PFN = 131 e140)?
+"""Release analysis on results/<benchmark> == research analysis (FIRE-PFN = 131 e140)?
 
     python dev/check_analysis.py /bigwork/nhwpmawe/hydrapfn OUTDIR
 """
@@ -22,25 +22,8 @@ from firepfn.eval import analysis as A  # noqa: E402
 BASE = ["CatBoost", "Inpriora", "KumoTabularSmall", "LightPFN1_5", "RandomForest", "SeldonMini",
         "TabDPT1_3", "TabICLv1", "TabICLv2", "TabPFN3_5_Fast", "TabPFNv2_5", "XGBoost"]
 
-# research
-files = [f for f in R.result_files("tabarena_full", RESEARCH / "output", 1) if f.exists()]
-raw = r_load(files)
-raw = raw[raw["model"].isin(BASE + ["HydraPFN_131_e140_f_classif"])]
-raw["model"] = raw["model"].replace({"HydraPFN_131_e140_f_classif": "FIRE-PFN"})
-raw = r_err(raw)
-r_imp, r_rep = R.impute_missing_splits(raw, "RandomForest", R.METRIC, verbose=False)
-r_imp, _ = R.restrict_runtime_to_common_tasks(r_imp, verbose=False)
-r_b = r_board(r_imp).merge(r_rep[["model", "imputed_splits", "imputed_pct"]], on="model")
-r_a = r_agg(r_imp)
-
-# release (CLI path, writes tables + plots)
-A.run_tabarena(sorted((REL / "results/tabarena").glob("*.csv")), OUT / "tabarena")
-n_b = pd.read_csv(OUT / "tabarena/leaderboard.csv")
-n_rep = pd.read_csv(OUT / "tabarena/imputation_report.csv")
-raw2 = A.add_error_column(A.load_results(sorted((REL / "results/tabarena").glob("*.csv"))))
-n_imp, _ = A.impute_missing_splits(raw2, "RandomForest", A.METRIC, verbose=False)
-n_imp, _ = A.restrict_runtime_to_common_tasks(n_imp, verbose=False)
-n_a = A.aggregate_results(n_imp)
+BENCHMARKS = {"tabarena": "tabarena_full", "talent": "talent", "beyondarena": "beyondarena",
+              "ramanbench": "ramanbench"}
 
 
 def cmp(a, b, keys, name):
@@ -57,11 +40,37 @@ def cmp(a, b, keys, name):
     return ok and nan_same and worst < 1e-12
 
 
-ok = cmp(r_b, n_b, ["model"], "leaderboard")
-ok &= cmp(r_rep, n_rep, ["model"], "imputation report")
-ok &= cmp(r_a, n_a, ["task_id", "model"], "per-task aggregates")
-print(r_b.to_string(index=False, float_format=lambda v: f"{v:.4g}"))
-print("### ANALYSIS EQUIVALENCE", "PASS" if ok else "FAIL")
+def check(name, research_name):
+    print(f"========== {name}")
+    files = [f for f in R.result_files(research_name, RESEARCH / "output", 1) if f.exists()]
+    raw = r_load(files)
+    raw = raw[raw["model"].isin(BASE + ["HydraPFN_131_e140_f_classif"])]
+    raw["model"] = raw["model"].replace({"HydraPFN_131_e140_f_classif": "FIRE-PFN"})
+    raw = r_err(raw)
+    r_imp, r_rep = R.impute_missing_splits(raw, "RandomForest", R.METRIC, verbose=False)
+    r_imp, _ = R.restrict_runtime_to_common_tasks(r_imp, verbose=False)
+    r_b = r_board(r_imp).merge(r_rep[["model", "imputed_splits", "imputed_pct"]], on="model")
+    r_a = r_agg(r_imp)
+
+    rel_files = sorted((REL / "results" / name).glob("*.csv"))
+    A.run_benchmark(rel_files, OUT / name)  # CLI path, writes tables + plots
+    n_b = pd.read_csv(OUT / name / "leaderboard.csv")
+    n_rep = pd.read_csv(OUT / name / "imputation_report.csv")
+    n_imp, _ = A.impute_missing_splits(A.add_error_column(A.load_results(rel_files)),
+                                       "RandomForest", A.METRIC, verbose=False)
+    n_imp, _ = A.restrict_runtime_to_common_tasks(n_imp, verbose=False)
+    n_a = A.aggregate_results(n_imp)
+
+    ok = cmp(r_b, n_b, ["model"], "leaderboard")
+    ok &= cmp(r_rep, n_rep, ["model"], "imputation report")
+    ok &= cmp(r_a, n_a, ["task_id", "model"], "per-task aggregates")
+    print(r_b.to_string(index=False, float_format=lambda v: f"{v:.4g}"))
+    print(f"### {name} ANALYSIS EQUIVALENCE", "PASS" if ok else "FAIL")
+    return ok
+
+
+results = {n: check(n, r) for n, r in BENCHMARKS.items()}
+print("### ANALYSIS EQUIVALENCE", "PASS" if all(results.values()) else f"FAIL {results}")
 
 A.main(["runtime", "--results", *map(str, sorted((REL / "results/runtime").glob("*.csv"))),
         "--out", str(OUT / "runtime")])
