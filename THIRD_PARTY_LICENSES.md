@@ -41,10 +41,12 @@ harness, for FIRE-PFN and the baselines (numbers only; no third-party code or we
 
 ## Model weights
 
-The released FIRE-PFN checkpoints contain the **frozen Kumo-Tabular large classifier encoder**
-(`nvidia/Kumo-Tabular`, `large/classifier.pt`, revision `v1.0.1`). Those parameters are licensed under the
+The parameters trained for FIRE-PFN are licensed under the **BSD 3-Clause License**
+([LICENSE](LICENSE)), like the code. The released checkpoints also contain the **frozen
+Kumo-Tabular large classifier encoder** (`nvidia/Kumo-Tabular`, `large/classifier.pt`, revision
+`v1.0.1`), stored under the `table_encoder.*` keys. Those parameters are licensed under the
 **OpenMDW License Agreement 1.1**
 ([LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt](LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt)),
 which requires redistributions to keep that license text and NVIDIA's copyright notice. The model
-card of the released weights names both licenses: the FIRE-PFN license for the trained parameters,
-and OpenMDW-1.1 for the embedded Kumo-Tabular encoder.
+card of the released weights names both licenses: BSD-3-Clause for the trained parameters, and
+OpenMDW-1.1 for the embedded Kumo-Tabular encoder. The checkpoint's `meta["license"]` says the same.

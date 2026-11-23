@@ -78,5 +78,6 @@ package.
 
 The code is BSD-3-Clause ([LICENSE](LICENSE)). A few files contain third-party code under
 Apache-2.0, MIT or BSD-3-Clause (TabICL); see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [NOTICE](NOTICE).
-The released checkpoints contain NVIDIA's Kumo-Tabular encoder weights, which are licensed under
-[OpenMDW-1.1](LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt).
+The trained FIRE-PFN weights are also BSD-3-Clause. The released checkpoints additionally contain
+NVIDIA's frozen Kumo-Tabular encoder (the `table_encoder.*` parameters, about 10M of 55.7M), which
+stays under [OpenMDW-1.1](LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt).

@@ -27,7 +27,12 @@ def sha256(path):
 
 
 def datasets():
-    from sklearn.datasets import load_breast_cancer, load_digits, load_wine, make_classification
+    from sklearn.datasets import (
+        load_breast_cancer,
+        load_digits,
+        load_wine,
+        make_classification,
+    )
     rng = np.random.RandomState(0)
     out = {}
     for name, fn in [("breast_cancer", load_breast_cancer), ("wine", load_wine), ("digits", load_digits)]:
@@ -61,8 +66,11 @@ def main(src, dst):
         "source_epoch": "140",
         "source_sha256": sha256(src),
         "training_data": "synthetic only: TabICLv2 graph_scm prior (tabicl 2.2.0)",
-        "kumo_encoder": "nvidia/Kumo-Tabular large/classifier.pt revision v1.0.1, frozen; "
-                        "licensed under OpenMDW-1.1",
+        "license": "BSD-3-Clause for all parameters except table_encoder.*; "
+                   "table_encoder.* (Kumo-Tabular encoder) is OpenMDW-1.1",
+        "kumo_encoder": "table_encoder.* = nvidia/Kumo-Tabular large/classifier.pt revision v1.0.1, "
+                        "frozen; licensed under OpenMDW-1.1, Copyright (c) 2026 NVIDIA CORPORATION "
+                        "& AFFILIATES",
     }
     info = export_release_checkpoint(src, dst, meta=meta)
 

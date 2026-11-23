@@ -8,8 +8,9 @@ Decided (2026-11-22): name **FIRE-PFN** (package `firepfn`, distribution `fire-p
       with the university whether the institution must be named.
 - [ ] **Relicensing MIT -> BSD-3**: the research repo's LICENSE.txt said MIT (Copyright Felix Koch).
       MIT allows sublicensing, but get written agreement from all contributors anyway.
-- [ ] **Weights license**: trained parameters BSD-3 (like the code) or a model license (e.g.
-      OpenMDW-1.1, matching the embedded Kumo encoder)? The Kumo part stays OpenMDW-1.1 either way.
+- [x] **Weights license** (decided 2026-11-23): trained parameters BSD-3-Clause; `table_encoder.*`
+      (Kumo-Tabular) stays OpenMDW-1.1. In `meta["license"]`, README, THIRD_PARTY_LICENSES.
+      Ship LICENSE + LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt in the Hugging Face repo too.
 - [ ] Hugging Face repo for the checkpoint (e.g. `LUH-AI/FIRE-PFN`), model card with both licenses;
       then make `FIREPFNClassifier(model_path=None)` download it.
 - [ ] Release checkpoint: `python dev/export_release.py <131 e140 .cpkt> fire-pfn.ckpt` writes
@@ -17,7 +18,7 @@ Decided (2026-11-22): name **FIRE-PFN** (package `firepfn`, distribution `fire-p
       `weights_only=True`), reads it back tensor by tensor, writes `fire-pfn.ckpt.json` (sizes,
       parameters per module, sha256) and checks that `FIREPFNClassifier` gives identical
       probabilities from the training and the release checkpoint. Output:
-      `/bigwork/nhwpmawe/firepfn_release_artifacts/`. Add the weights license to `meta` once decided.
+      `/bigwork/nhwpmawe/firepfn_release_artifacts/`.
 - [x] TabICL: model code removed; training uses pip `tabicl==2.2.0` plus one modified file
       (firepfn/train/_tabicl_dataset.py, BSD-3, attributed).
 - [x] No TabPFN v2+ code; TabPFN v1 code is Apache-2.0 (naming clause does not apply).
