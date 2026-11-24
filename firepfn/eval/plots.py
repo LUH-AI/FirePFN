@@ -91,7 +91,8 @@ def _style_axes(ax):
 def performance_bars(agg: pd.DataFrame, metric: str, out: Path):
     """Mean over tasks of `metric` per method, error bar = mean std over repeats."""
     d = _named(agg).groupby("model")[[metric, f"std_{metric}"]].mean().reset_index()
-    d = d.sort_values(metric, ascending="seconds" not in metric)   # best method on the right
+    is_time = metric.startswith("time_")
+    d = d.sort_values(metric, ascending=not is_time)   # best method on the right
     fig, ax = plt.subplots(figsize=(1.2 * len(d) + 1, 4), facecolor=SURFACE)
     colors = [PALETTE[m] for m in d["model"]]
     x = np.arange(len(d))
@@ -99,7 +100,7 @@ def performance_bars(agg: pd.DataFrame, metric: str, out: Path):
     ax.errorbar(x, d[metric], yerr=d[f"std_{metric}"], fmt="none", ecolor=colors, elinewidth=4,
                 capsize=0, zorder=3)
     ax.set_xticks(x, d["model"], rotation=30, ha="right")
-    if "seconds" in metric:
+    if is_time:
         ax.set_yscale("log")
     else:
         ax.set_ylim(bottom=d[metric].min() - 0.01)
@@ -122,7 +123,7 @@ def per_dataset_bars(agg: pd.DataFrame, metric: str, out: Path):
     ax.set_xticks(np.arange(len(tasks)), tasks)
     ax.set_xlabel("task (position in the suite)")
     ax.set_ylabel(metric)
-    if "seconds" not in metric:
+    if not metric.startswith("time_"):
         ax.set_ylim(bottom=d[metric].min() - 0.01)
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=min(len(models), 7),
               frameon=False, fontsize=8)
@@ -167,9 +168,8 @@ def _front_plot(data, x_col, y_col, maximize_y, ax, step):
 
 
 TIME_LABELS = {
-    "fit_1k_samples_seconds": "train time per 1K samples (s)",
-    "pred_1k_samples_seconds": "inference time per 1K samples (s)",
-    "fitpred_1k_samples_seconds": "train + inference time per 1K samples (s)",
+    "time_train_s_per_1K": "train time per 1K training samples (s)",
+    "time_infer_s_per_1K": "inference time per 1K test samples (s)",
 }
 
 

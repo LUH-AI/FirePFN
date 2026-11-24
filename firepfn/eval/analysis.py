@@ -8,7 +8,10 @@ one (task, repeat, fold). A model without a valid ROC AUC /
 TabArena error on a split (crash, timeout, class limit) gets the reference model's
 (RandomForest's) scores for that split -- the usual convention of TabArena-style leaderboards --
 and the imputation counts are reported. Runtimes are compared only on the tasks every model ran
-itself. Outputs: leaderboard (CSV + LaTeX), imputation report, per-task coverage and the plots.
+itself. The leaderboard (improvability, Elo, win rate, mean rank, with bootstrap intervals) is
+computed by TabArena's own ``bencheval`` package; runtimes follow tabarena.ai: median over tasks
+of the train time per 1K training rows and of the inference time per 1K test rows. Outputs:
+leaderboard (CSV + LaTeX), imputation report, per-task coverage and the plots.
 
 Runtime (``runtime``): the time / memory scaling grid from the runtime CSVs.
 
@@ -28,7 +31,8 @@ SPLIT_KEY = ["task_id", "repeat", "fold"]
 # Valid on every kept split: ROC AUC and TabArena's error (1 - AUC binary, log loss multiclass).
 METRIC = ["roc_auc", "error"]
 SCORE_COLS = ["accuracy", "roc_auc", "log_loss", "error"]
-TIME_COLS = ["fit_1k_samples_seconds", "pred_1k_samples_seconds", "fitpred_1k_samples_seconds"]
+# As on tabarena.ai: fit time per 1K training rows and predict time per 1K test rows.
+TIME_COLS = ["time_train_s_per_1K", "time_infer_s_per_1K"]
 RUN_COLS = ["n_estimators", "hardware", "metric"]
 
 
@@ -37,11 +41,17 @@ RUN_COLS = ["n_estimators", "hardware", "metric"]
 # ---------------------------------------------------------------------------------------------- #
 
 def load_results(files) -> pd.DataFrame:
-    """Concatenate result CSVs and add the per-1K-sample times."""
+    """Concatenate result CSVs and add the per-1K times of tabarena.ai: fit time per 1K training
+    rows (n_train) and predict time per 1K test rows (n_test). Without n_train / n_test columns
+    all rows of the task count (a warning is printed)."""
     df = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
-    df["fit_1k_samples_seconds"] = df["fit_time"] / df["n_samples"] * 1000
-    df["pred_1k_samples_seconds"] = df["pred_time"] / df["n_samples"] * 1000
-    df["fitpred_1k_samples_seconds"] = df["fit_1k_samples_seconds"] + df["pred_1k_samples_seconds"]
+    if not {"n_train", "n_test"} <= set(df.columns) or df[["n_train", "n_test"]].isna().any().any():
+        print("WARNING: n_train / n_test missing in the results; per-1K times use n_samples.")
+        n_train = n_test = df["n_samples"]
+    else:
+        n_train, n_test = df["n_train"], df["n_test"]
+    df["time_train_s_per_1K"] = df["fit_time"] * 1000 / n_train
+    df["time_infer_s_per_1K"] = df["pred_time"] * 1000 / n_test
     return df.drop(columns=["fit_time", "pred_time"])
 
 
@@ -165,27 +175,48 @@ def split_coverage(df_all, df_kept) -> pd.DataFrame:
 #  Leaderboard
 # ---------------------------------------------------------------------------------------------- #
 
-def improvability_leaderboard(df, time_cols=tuple(TIME_COLS)) -> pd.DataFrame:
-    """TabArena's improvability: per (model, task) mean error over splits; improvability =
-    1 - best_error / error (best over the compared models), averaged over tasks, in % (lower is
-    better). Also mean ROC AUC over tasks and the median over tasks of each runtime."""
-    auc = ["roc_auc"] if "roc_auc" in df.columns else []
-    per_task = df.groupby(["task_id", "model"])[["error", *auc, *time_cols]].mean().reset_index()
-    best = per_task.groupby("task_id")["error"].transform("min")
-    per_task["improvability"] = (1 - best / per_task["error"]).fillna(0)   # 0/0 counts as 0
-    board = per_task.groupby("model").agg(
-        improvability=("improvability", "mean"),
-        **{"mean_roc_auc": ("roc_auc", "mean") for _ in auc},
-        n_tasks=("task_id", "nunique"),
-        **{f"median_{c}": (c, "median") for c in time_cols})
-    board["improvability"] *= 100
+def improvability_leaderboard(df, reference="RandomForest", bootstrap_seed=0) -> pd.DataFrame:
+    """TabArena leaderboard from TabArena's ``bencheval`` package: improvability (per (model,
+    task) mean error over splits; 1 - best_error / error, averaged over tasks, in %), Elo
+    (calibrated to 1000 for `reference`), win rate and mean rank, with 95% bootstrap intervals
+    (``elo+/-``, ``improvability+/-``), plus the mean ROC AUC and the mean / median over tasks of
+    the train time per 1K training rows and the inference time per 1K test rows."""
+    try:
+        from bencheval.tabarena import TabArena
+    except ImportError as e:  # pragma: no cover
+        raise ImportError("the leaderboard needs bencheval: pip install \"bencheval @ git+https://"
+                          "github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400"
+                          "#subdirectory=bencheval\"") from e
+    time_cols = [c for c in TIME_COLS if c in df.columns]
+    d = df.rename(columns={"model": "method", "task_id": "task", "error": "metric_error"})
+    d = d.assign(seed=d["repeat"].astype(str) + "_" + d["fold"].astype(str))
+    d = d[["method", "task", "seed", "metric_error", *time_cols]]
+    bench = TabArena(method_col="method", task_col="task", error_col="metric_error",
+                     columns_to_agg_extra=time_cols, seed_column="seed")
+    np.random.seed(bootstrap_seed)   # the bootstrap intervals
+    lb = bench.leaderboard(d, average_seeds=True, include_elo=True, include_winrate=True,
+                           include_improvability=True,
+                           elo_kwargs={"calibration_framework": reference, "calibration_elo": 1000})
+    keep = ["elo", "elo+", "elo-", "rank", "winrate", "improvability", "improvability+",
+            "improvability-", *time_cols, *[f"median_{c}" for c in time_cols]]
+    board = lb[[c for c in keep if c in lb.columns]].copy()
+    for c in ("improvability", "improvability+", "improvability-"):
+        board[c] *= 100
+    board = board.rename(columns={"rank": "mean_rank"})
+    per_task = df.groupby(["task_id", "model"])[["roc_auc"]].mean().reset_index()
+    extra = per_task.groupby("model").agg(mean_roc_auc=("roc_auc", "mean"),
+                                          n_tasks=("task_id", "nunique"))
+    board = board.join(extra)
+    board.index.name = "model"
     return board.sort_values("improvability").reset_index()
 
 
 def leaderboard_latex(board: pd.DataFrame) -> str:
-    cols = {"model": "Method", "improvability": "Improvability (\\%) $\\downarrow$",
+    cols = {"model": "Method", "elo": "Elo $\\uparrow$",
+            "improvability": "Improvability (\\%) $\\downarrow$",
             "mean_roc_auc": "ROC AUC $\\uparrow$",
-            "median_fitpred_1k_samples_seconds": "Fit + predict (s / 1K) $\\downarrow$",
+            "median_time_train_s_per_1K": "Train time (s / 1K) $\\downarrow$",
+            "median_time_infer_s_per_1K": "Predict time (s / 1K) $\\downarrow$",
             "imputed_pct": "Imputed (\\%)"}
     t = board[[c for c in cols if c in board.columns]].rename(columns=cols)
     return t.to_latex(index=False, float_format=lambda v: f"{v:.3g}", escape=False)
@@ -212,7 +243,7 @@ def run_benchmark(files, out: Path, reference="RandomForest", max_imputed_pct=No
     out.mkdir(parents=True, exist_ok=True)
     report.to_csv(out / "imputation_report.csv", index=False)
     split_coverage(raw, imp).to_csv(out / "split_coverage.csv", index=False)
-    board = improvability_leaderboard(imp)
+    board = improvability_leaderboard(imp, reference)
     board = board.merge(report[["model", "imputed_splits", "imputed_pct"]], on="model", how="left")
     board.to_csv(out / "leaderboard.csv", index=False)
     (out / "leaderboard.tex").write_text(leaderboard_latex(board))
@@ -220,11 +251,11 @@ def run_benchmark(files, out: Path, reference="RandomForest", max_imputed_pct=No
         print(board.to_string(index=False, float_format=lambda v: f"{v:.4g}"))
 
     plots.performance_bars(agg, "roc_auc", out)
-    plots.performance_bars(agg, "fitpred_1k_samples_seconds", out)
-    plots.performance_bars(agg, "pred_1k_samples_seconds", out)
+    for c in TIME_COLS:
+        plots.performance_bars(agg, c, out)
     plots.per_dataset_bars(agg, "roc_auc", out)
-    plots.pareto_front(agg, "roc_auc", "fitpred_1k_samples_seconds", out)
-    plots.pareto_front(agg, "roc_auc", "pred_1k_samples_seconds", out)
+    for c in TIME_COLS:
+        plots.pareto_front(agg, "roc_auc", c, out)
     for c in TIME_COLS:
         plots.improvability_vs_time(board, c, out)
     print(f"Outputs in {out}/")

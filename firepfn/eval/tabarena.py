@@ -306,7 +306,8 @@ def evaluate(output: Path, model_name="FIRE-PFN", model_kwargs=None, lite=False,
                                                                              fold=fold)
                 row = run_split(ctx, split_timeout, label, model_name, model_kwargs, X_train,
                                 y_train, X_test, y_test, task_type,
-                                {**info, "repeat": repeat, "fold": fold}, warmup=warmup)
+                                {**info, "repeat": repeat, "fold": fold,
+                                 "n_train": len(X_train), "n_test": len(X_test)}, warmup=warmup)
                 if row is not None:
                     _merge_rows([row], output)
                     done.add((model_name, task_id, repeat, fold))

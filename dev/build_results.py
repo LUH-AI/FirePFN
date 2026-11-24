@@ -44,6 +44,24 @@ def fire_files(research_name, out_dir):
         sorted(out_dir.glob(f"{research_name}_135_final_1est_shard*.csv"))
 
 
+def tabarena_split_sizes(task_ids):
+    """n_train / n_test of every TabArena (task, repeat, fold) from the OpenML splits (offline cache:
+    run `python -m firepfn.eval.tabarena prefetch` once). The TabArena result rows carry only the
+    total n_samples; tabarena.ai normalises train time by n_train and inference time by n_test."""
+    import openml
+    rows = []
+    for t in sorted(task_ids):
+        task = openml.tasks.get_task(int(t), download_splits=True, download_data=False,
+                                     download_qualities=False, download_features_meta_data=False)
+        n_repeats, n_folds, _ = task.get_split_dimensions()
+        for r in range(n_repeats):
+            for f in range(n_folds):
+                tr, te = task.get_train_test_split_indices(repeat=r, fold=f)
+                rows.append({"task_id": int(t), "repeat": r, "fold": f,
+                             "n_train": len(tr), "n_test": len(te)})
+    return pd.DataFrame(rows)
+
+
 def ecoc_files(research_name, out_dir):
     return sorted(out_dir.glob(f"{research_name}_135_final_ecoc_1est.csv"))
 
@@ -60,6 +78,10 @@ for name, research_name in BENCHMARKS.items():
     d = d.drop_duplicates(SPLIT_MODEL, keep="last")[[c for c in COLS if c in d.columns]]
     d = d.dropna(axis=1, how="all")  # e.g. TabArena has no dataset / split_regime column
     d["model"] = d["model"].replace({FIRE: "FIRE-PFN"})
+    if "n_train" not in d.columns:                       # TabArena
+        d = d.merge(tabarena_split_sizes(d["task_id"].unique()), on=["task_id", "repeat", "fold"],
+                    how="left", validate="many_to_one")
+        assert d[["n_train", "n_test"]].notna().all().all(), "split sizes missing"
     d = d.sort_values(["model", "i_dataset", "repeat", "fold"])
     missing = sorted(set(BASELINES + ["FIRE-PFN"]) - set(d["model"]))
     assert not missing, f"{name}: no results for {missing}"

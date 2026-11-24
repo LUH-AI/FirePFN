@@ -65,10 +65,22 @@ def check(name, research_name):
     n_imp, _ = A.restrict_runtime_to_common_tasks(n_imp, verbose=False)
     n_a = A.aggregate_results(n_imp)
 
-    ok = cmp(r_b, n_b, ["model"], "leaderboard")
+    # Score columns: release (bencheval) == research analysis. Times differ by design (the research
+    # analysis normalises by n_samples), so they are checked separately against a direct computation.
+    score_cols = ["model", "improvability", "mean_roc_auc", "n_tasks", "imputed_splits", "imputed_pct"]
+    ok = cmp(r_b[score_cols], n_b[score_cols], ["model"], "leaderboard (scores)")
     ok &= cmp(r_rep, n_rep, ["model"], "imputation report")
-    ok &= cmp(r_a, n_a, ["task_id", "model"], "per-task aggregates")
-    print(r_b.to_string(index=False, float_format=lambda v: f"{v:.4g}"))
+    score_agg = ["i_dataset", "task_id", "task_type", "n_samples", "n_features", "n_classes",
+                 "model", "accuracy", "roc_auc", "std_accuracy", "std_roc_auc"]
+    ok &= cmp(r_a[score_agg], n_a[score_agg], ["task_id", "model"], "per-task aggregates (scores)")
+    per_task = n_imp.groupby(["task_id", "model"])[A.TIME_COLS].mean()
+    med = per_task.groupby("model").median().add_prefix("median_")
+    for c in A.TIME_COLS:
+        d = float((n_b.set_index("model")[f"median_{c}"] - med[f"median_{c}"]).abs().max())
+        print(f"{'median_' + c:34s} bencheval vs direct pandas: max|diff| {d:.2e}")
+        ok &= d < 1e-12
+    print(n_b.drop(columns=["elo+", "elo-", "improvability+", "improvability-"]).to_string(
+        index=False, float_format=lambda v: f"{v:.4g}"))
     print(f"### {name} ANALYSIS EQUIVALENCE", "PASS" if ok else "FAIL")
     return ok
 

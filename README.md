@@ -84,6 +84,7 @@ hyperparameters.
 ```bash
 pip install "FirePFN[eval] @ git+https://github.com/LUH-AI/FirePFN"
 pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=tabarena"
+pip install "bencheval @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=bencheval"
 
 # TabArena classification tasks (OpenML suite 457), official splits; resumes from --output
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache
@@ -117,7 +118,11 @@ were measured without the context cap with the same architecture and settings at
 epoch of the same training run (timing does not depend on the weights).
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with
-RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The same
+RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The leaderboard
+(improvability, Elo calibrated to RandomForest = 1000, win rate, mean rank, with bootstrap intervals)
+is computed by TabArena's `bencheval` package. Runtimes are reported as on tabarena.ai: the median
+over tasks of the train time per 1K training rows and of the inference time per 1K test rows,
+over the tasks every model ran itself. The same
 `benchmark` analysis works for every benchmark directory:
 
 ```bash
