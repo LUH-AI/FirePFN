@@ -1,0 +1,226 @@
+"""Runtime and GPU memory of FirePFN vs. the baselines on synthetic data
+(runtime/baselines.csv + runtime/fire-pfn.csv).
+
+Setup: 1,000 test rows, binary; the number of training rows varies (100 .. 16M),
+one figure per number of features (20, 200, 500). Values are means over repeats.
+Runs with status "ok" or "over_budget" are plotted (OOM / timeout / error runs have
+no timings). "over_budget" runs completed but exceeded the time budget (single
+repeat), so larger sizes were not attempted; they are marked as a timeout at the
+next size of the sweep.
+- Speedup = time(baseline) / time(FirePFN), time = fit + predict (total_time):
+  > 1 means FirePFN is faster.
+- GPU memory = peak GPU memory (peak_gpu_mem_gb). Tree models ran on CPU
+  (0 GB) and are therefore not in that plot.
+Models that subsample their context (column context_cap_rows: LightPFN 20K,
+Seldon Mini 200K) are not shown beyond that size.
+Failed runs (STOP_MARKERS) are marked at the size of the first failure, at the
+height of the last successful point (dotted connector): cross = out of GPU memory,
+diamond = timeout (incl. the size after an over-budget run), triangle = error.
+Older model versions (plot_pareto.HOLLOW) are drawn with hollow markers.
+
+Output (figures/scaling/, each as .pdf and .png): runtime_speedup_synthetic[_<f>feat],
+gpu_memory_synthetic[_<f>feat] (no suffix for MAIN_FEATURES)
+"""
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+try:  # python -m results.<script> (from the repo root)
+    from .plot_pareto import HERE, OURS, OURS_NAME, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
+except ImportError:  # python <script>.py
+    from plot_pareto import HERE, OURS, OURS_NAME, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
+
+OUT = HERE / "figures" / "scaling"
+OUT.mkdir(parents=True, exist_ok=True)
+
+OURS_RT = OURS  # FirePFN run in runtime/fire-pfn.csv
+RUNTIME_DIR = HERE / "runtime"
+RESULT_FILES = ["baselines.csv", "fire-pfn.csv"]
+MAIN_FEATURES = 20  # headline setting (output without suffix)
+VALID = ["ok", "over_budget"]  # statuses with usable timings
+# Transparency (lines, markers) so crossing curves stay visible; FirePFN stays near-opaque.
+ALPHA = {"line": 0.65, "marker": 0.65}
+OURS_ALPHA = {"line": 0.95, "marker": 0.95}
+_FAIL = dict(markeredgecolor=INK, markeredgewidth=0.7, ls="")
+STOP_MARKERS = {  # run status: (legend label, marker style)
+    "oom":         ("Out of memory",    dict(marker="X", ms=9, **_FAIL)),
+    "timeout":     ("Timeout",          dict(marker="D", ms=6.5, **_FAIL)),
+    "error":       ("Error",            dict(marker="v", ms=8, **_FAIL)),
+}
+
+
+# Shared per-model colours (Okabe-Ito, see plot_pareto.MODEL_COLORS); marker shape
+# encodes the group as in the Pareto plots: circle = foundation model, square = tree.
+MODELS = {  # model id: (display name, colour, marker)
+    "TabPFN3_5_Fast":   ("TabPFN 3.5 (fast)", MODEL_COLORS["TabPFN3_5_Fast"], "o"),
+    "TabPFNv2_5":       ("TabPFN v2.5",       MODEL_COLORS["TabPFNv2_5"],     "o"),
+    "TabDPT1_3":        ("TabDPT 1.3",        MODEL_COLORS["TabDPT1_3"],      "o"),
+    "TabICLv2":         ("TabICL v2",         MODEL_COLORS["TabICLv2"],       "o"),
+    "LightPFN1_5":      ("LightPFN",          MODEL_COLORS["LightPFN1_5"],    "o"),
+    "Inpriora":         ("Inpriora",          MODEL_COLORS["Inpriora"],       "o"),
+    "KumoTabularSmall": ("Kumo Tabular (S)",  MODEL_COLORS["KumoTabularSmall"], "o"),
+    "SeldonMini":       ("Seldon Mini",       MODEL_COLORS["SeldonMini"],     "o"),
+    "CatBoost":         ("CatBoost",          MODEL_COLORS["CatBoost"],       "s"),
+    "XGBoost":          ("XGBoost",           MODEL_COLORS["XGBoost"],        "s"),
+}
+OURS_STYLE = (OURS_NAME, MODEL_COLORS["OURS"], "*")
+GPU_MODELS = {OURS_RT: OURS_STYLE,
+              **{m: v for m, v in MODELS.items() if v[2] == "o"}}  # FMs only (trees: CPU)
+
+
+def load_runs():
+    return pd.concat([pd.read_csv(RUNTIME_DIR / f) for f in RESULT_FILES], ignore_index=True)
+
+
+def load_caps(df):
+    """Context cap per model ({model: rows}) from the context_cap_rows column."""
+    if "context_cap_rows" not in df:
+        return {}
+    return df.groupby("model").context_cap_rows.max().dropna().to_dict()
+
+
+def load_failures(df, n_features):
+    """First run per model that ended the scaling sweep (status in STOP_MARKERS):
+    {model: (n_train, status)}. An over-budget run counts as a timeout at the next
+    size of the sweep (which was not attempted)."""
+    df = df[df.n_features == n_features]
+    sizes = np.sort(df.n_train.unique())
+    over = df[df.status == "over_budget"].copy()
+    nxt = np.searchsorted(sizes, over.n_train, side="right")
+    over = over[nxt < len(sizes)]  # over budget at the largest size: nothing skipped
+    over["n_train"], over["status"] = sizes[nxt[nxt < len(sizes)]], "timeout"
+    fail = pd.concat([df[df.status.isin(list(STOP_MARKERS))], over])
+    first = fail.sort_values("n_train").drop_duplicates("model")
+    return {m: (n, st) for m, n, st in zip(first.model, first.n_train, first.status)}
+
+
+def load(df, col, n_features):
+    df = df[df.status.isin(VALID) & (df.n_features == n_features)]
+    t = df.pivot_table(index="n_train", columns="model", values=col)
+    t = t.reindex(columns=[OURS_RT] + list(MODELS))  # models without any run -> NaN
+    # sizes where FirePFN and at least one baseline were run
+    return t[t[OURS_RT].notna() & t[list(MODELS)].notna().any(axis=1)]
+
+
+def cap_context(table, caps):
+    """Blank out sizes beyond a model's context cap (it subsamples there)."""
+    table = table.copy()
+    for m, cap in caps.items():
+        if m in table:
+            table.loc[table.index > cap, m] = np.nan
+    return table
+
+
+def draw_lines(ax, table, models, failed=None):
+    for m, (name, color, marker) in list(models.items())[::-1]:  # first entry on top
+        s = table[m].dropna()
+        x, y = s.index.values.astype(float), s.values
+        ours = m == OURS_RT
+        alpha = OURS_ALPHA if ours else ALPHA
+        kw = dict(color=color, lw=2.6 if ours else 2.0, zorder=5 if ours else 3,
+                  alpha=alpha["line"], solid_capstyle="round")
+        hollow = m in HOLLOW
+        mk = dict(marker=marker, ms=11 if marker == "*" else 6,
+                  markerfacecolor="white" if hollow else color,
+                  markeredgecolor=color if hollow else "white",
+                  markeredgewidth=1.3 if hollow else 0.6, ls="")
+        if len(x) == 0:
+            continue
+        ax.plot(x, y, **kw)
+        ax.plot(x, y, color=color, zorder=kw["zorder"] + 1, alpha=alpha["marker"], **mk)
+        if failed and m in failed:
+            n_fail, status = failed[m]
+            style = dict(**STOP_MARKERS[status][1], color=color, zorder=kw["zorder"] + 2,
+                         alpha=alpha["marker"])
+            if n_fail > x.max():  # failed at that size
+                ax.plot([x[-1], n_fail], [y[-1], y[-1]], color=color, lw=1.2, ls=":",
+                        alpha=alpha["line"], zorder=kw["zorder"])
+                ax.plot(n_fail, y[-1], **style)
+
+
+def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None):
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    lo, hi = table.index.min(), table.index.max()
+    hi = max([hi] + [n for m, (n, _) in (failed or {}).items() if m in models])
+    ax.set_xlim(lo / 1.5, hi * 1.5)
+    vals = table[list(models)].values
+    ylo, yhi = np.nanmin(vals) / 1.4, np.nanmax(vals) * 1.4
+    ax.set_ylim(ylo, yhi)
+    ax.set_yticks([t for t in ticks if ylo <= t <= yhi])
+    ax.set_yticklabels([fmt(t) for t in ax.get_yticks()])
+    ax.minorticks_off()
+    ax.set_xticks([t for t in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7] if lo / 1.5 <= t <= hi * 1.5])
+    ax.set_xlabel("Number of training rows", color=INK, fontweight="bold")
+    ax.set_ylabel(ylabel, color=INK, fontweight="bold")
+    for s in ax.spines.values():
+        s.set_visible(True)
+        s.set_color(INK)
+        s.set_linewidth(0.8)
+    ax.tick_params(colors=INK, labelcolor=INK, which="both", direction="out")
+    ax.grid(True, color=GRID, lw=0.5, zorder=0)
+
+    handles = [plt.Line2D([], [], color=c, marker=mk, ms=10 if mk == "*" else 7, lw=2.0,
+                          markerfacecolor="white" if m in HOLLOW else c,
+                          markeredgecolor=c if m in HOLLOW else "white",
+                          markeredgewidth=1.3 if m in HOLLOW else 0.6, label=n,
+                          alpha=(OURS_ALPHA if m == OURS_RT else ALPHA)["marker"])
+               for m, (n, c, mk) in models.items()]
+    shown = {st for m, (_, st) in (failed or {}).items() if m in models}
+    for st, (lab, style) in STOP_MARKERS.items():
+        if st in shown:
+            handles.append(plt.Line2D([], [], **style, color="white", label=lab,
+                                      alpha=ALPHA["marker"]))
+    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=4 if len(handles) > 6 else 3,
+              frameon=False, handletextpad=0.4, columnspacing=0.9, handlelength=1.6,
+              borderaxespad=0)
+    fig.tight_layout()
+    save_fig(fig, OUT / filename)
+    plt.close(fig)
+
+
+def plot_speedup(t, caps, suffix="", failed=None):
+    sp = cap_context(t[list(MODELS)].div(t[OURS_RT], axis=0), caps)
+    fig, ax = plt.subplots(figsize=(5.5, 5.0))
+    ours_c = MODEL_COLORS["OURS"]
+    ax.axhline(1, color=ours_c, lw=1.4, ls="--", zorder=2)
+    ax.annotate(f"{OURS_NAME} as fast", (0.015, 1), xycoords=ax.get_yaxis_transform(),
+                xytext=(0, -5), textcoords="offset points",
+                ha="left", va="top", color=ours_c, fontsize=11, fontweight="bold")
+    note = dict(transform=ax.transAxes, ha="left", color=MUTED, fontsize=11, style="italic")
+    ax.text(0.015, 0.985, f"↑ {OURS_NAME} faster", va="top", **note)
+    ax.text(0.015, 0.015, f"↓ {OURS_NAME} slower", va="bottom", **note)
+    draw_lines(ax, sp, MODELS, failed)
+    finish(fig, ax, sp, MODELS, f"Speedup of {OURS_NAME} (end-to-end)",
+           [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200], lambda v: f"{v:g}×",
+           f"runtime_speedup_synthetic{suffix}", failed)
+    return sp
+
+
+def plot_gpu(mem, suffix="", failed=None):
+    fig, ax = plt.subplots(figsize=(5.5, 5.0))
+    draw_lines(ax, mem, GPU_MODELS, failed)
+    finish(fig, ax, mem, GPU_MODELS, "Peak GPU memory (GB)",
+           [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500], lambda v: f"{v:g}",
+           f"gpu_memory_synthetic{suffix}", failed)
+
+
+def main():
+    df = load_runs()
+    caps = load_caps(df)
+    for nf in sorted(df.n_features.unique()):
+        suffix = "" if nf == MAIN_FEATURES else f"_{nf}feat"
+        failed = load_failures(df, nf)
+        sp = plot_speedup(load(df, "total_time", nf), caps, suffix, failed)
+        print(f"\n=== {nf} features: speedup of {OURS_NAME} ({OURS_RT}) "
+              f"= time(model) / time({OURS_NAME}):")
+        print(sp.round(2).to_string())
+        mem = cap_context(load(df, "peak_gpu_mem_gb", nf), caps)
+        plot_gpu(mem, suffix, failed)
+        print(f"\n=== {nf} features: peak GPU memory (GB):")
+        print(mem[list(GPU_MODELS)].round(2).to_string())
+
+
+if __name__ == "__main__":
+    main()

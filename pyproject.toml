@@ -19,7 +19,7 @@ dependencies = [
     "einops",
     "flash-linear-attention>=0.4.1",
     # Mamba-3 kernels: mamba-ssm >= 2.3.2 (install the release wheel matching torch/CUDA, see README).
-    "mamba-ssm>=2.3.2",
+    "mamba-ssm>=2.3.2; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]
