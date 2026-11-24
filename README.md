@@ -1,8 +1,8 @@
-# FIRE-PFN
+# FirePFN
 
 TODO: paper title, authors, citation.
 
-FIRE-PFN is a tabular foundation model for in-context classification. A frozen, pretrained
+FirePFN is a tabular foundation model for in-context classification. A frozen, pretrained
 Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes the context rows:
 bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks in the pattern
 `ssm, ssm, attn, ssm, deltanet, attn`. Query rows then read the context through a cross-attention
@@ -16,7 +16,7 @@ rows on one GPU.
 ```bash
 pip install torch            # >= 2.9.1, CUDA build
 pip install mamba-ssm        # >= 2.3.2 with the Mamba-3 kernels (release wheel matching torch/CUDA)
-pip install git+https://github.com/LUH-AI/FIRE-PFN
+pip install git+https://github.com/LUH-AI/FirePFN
 ```
 
 A CUDA GPU is required (Triton kernels).
@@ -26,7 +26,7 @@ A CUDA GPU is required (Triton kernels).
 ```python
 from firepfn import FIREPFNClassifier
 
-clf = FIREPFNClassifier(model_path="fire-pfn.ckpt")   # TODO: Hugging Face download
+clf = FIREPFNClassifier(model_path="FirePFN.ckpt")   # TODO: Hugging Face download
 clf.fit(X_train, y_train)
 proba = clf.predict_proba(X_test)
 ```
@@ -43,7 +43,7 @@ string columns, wrap it:
 ```python
 from firepfn.encoding import make_dataframe_classifier
 
-clf = make_dataframe_classifier(FIREPFNClassifier(model_path="fire-pfn.ckpt"))
+clf = make_dataframe_classifier(FIREPFNClassifier(model_path="FirePFN.ckpt"))
 clf.fit(X_train_df, y_train)
 proba = clf.predict_proba(X_test_df)
 ```
@@ -57,7 +57,7 @@ encoding would leak the label). `target_encode_min_levels=None` turns target enc
 ## Training
 
 ```bash
-pip install "fire-pfn[train] @ git+https://github.com/LUH-AI/FIRE-PFN"
+pip install "FirePFN[train] @ git+https://github.com/LUH-AI/FirePFN"
 # stage 1: from scratch (Kumo-Tabular encoder downloaded from Hugging Face and frozen), 4 GPUs
 torchrun --nproc_per_node=4 -m firepfn.train --config stage1 --out runs/stage1
 # stage 2: context-bucket schedule up to 32768 context rows, 8 GPUs
@@ -82,25 +82,25 @@ hyperparameters.
 ## Evaluation
 
 ```bash
-pip install "fire-pfn[eval] @ git+https://github.com/LUH-AI/FIRE-PFN"
+pip install "FirePFN[eval] @ git+https://github.com/LUH-AI/FirePFN"
 pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=tabarena"
 
 # TabArena classification tasks (OpenML suite 457), official splits; resumes from --output
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache
-python -m firepfn.eval.tabarena run --model-path fire-pfn.ckpt --output my_results/tabarena.csv
+python -m firepfn.eval.tabarena run --model-path FirePFN.ckpt --output my_results/tabarena.csv
 #   defaults = protocol of the shipped results/ (te500 + ID guard, f_classif_sub, 100k context
 #   cap, T=1.0); --no-target-encode / --no-id-guard switch the encoding steps off
 
 # fit + predict time and peak GPU memory vs. context rows (paper: 20 / 200 / 500 features);
 # runs without the 100k context cap, i.e. on the full context
-python -m firepfn.eval.runtime --model-path fire-pfn.ckpt --n-features 20 --output my_results/runtime_f20.csv
+python -m firepfn.eval.runtime --model-path FirePFN.ckpt --n-features 20 --output my_results/runtime_f20.csv
 
-# leaderboard (CSV + LaTeX) and plots; your rows replace the shipped FIRE-PFN rows of the same name
+# leaderboard (CSV + LaTeX) and plots; your rows replace the shipped FirePFN rows of the same name
 python -m firepfn.eval.analysis benchmark --results results/tabarena/*.csv my_results/tabarena.csv --out out/tabarena
 python -m firepfn.eval.analysis runtime --results results/runtime/*.csv my_results/runtime_f*.csv --out out/runtime
 ```
 
-`results/` holds the per-split results of the paper for FIRE-PFN and the baselines (CatBoost,
+`results/` holds the per-split results of the paper for FirePFN and the baselines (CatBoost,
 XGBoost, RandomForest, TabPFNv2.5, TabPFN 3.5 Fast, TabICLv1/v2, TabDPT 1.3, Kumo-Tabular Small,
 Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 
@@ -112,7 +112,7 @@ Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 | `results/ramanbench/` | RamanBench | 21 | 3 folds |
 | `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 16M rows) | -- | -- |
 
-The FIRE-PFN rows are the released checkpoint with the default settings above. The runtime rows
+The FirePFN rows are the released checkpoint with the default settings above. The runtime rows
 were measured without the context cap with the same architecture and settings at an earlier
 epoch of the same training run (timing does not depend on the weights).
 
@@ -126,13 +126,13 @@ for B in tabarena talent beyondarena ramanbench; do
 done
 ```
 
-This package runs FIRE-PFN on TabArena and the runtime grid; it does not run the baselines, and
+This package runs FirePFN on TabArena and the runtime grid; it does not run the baselines, and
 it ships results only (no runner) for TALENT, BeyondArena and RamanBench.
 
 ## License
 
 The code is BSD-3-Clause ([LICENSE](LICENSE)). A few files contain third-party code under
 Apache-2.0, MIT or BSD-3-Clause (TabICL); see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [NOTICE](NOTICE).
-The trained FIRE-PFN weights are also BSD-3-Clause. The released checkpoints additionally contain
+The trained FirePFN weights are also BSD-3-Clause. The released checkpoints additionally contain
 NVIDIA's frozen Kumo-Tabular encoder (the `table_encoder.*` parameters, about 10M of 55.7M), which
 stays under [OpenMDW-1.1](LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt).
