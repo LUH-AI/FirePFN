@@ -35,5 +35,29 @@ Decided (2026-11-22): name **FIRE-PFN** (package `firepfn`, distribution `fire-p
       Results only, no runner for these three. Open: which GPU ran these benchmarks (no hardware
       column) -- the README no longer claims "one NVIDIA B300"; state the hardware in the paper.
       TabArena baselines gained 9 TabPFNv2.5 splits (task 363691) from the gap-fill pool.
+- [ ] Target encoding te500 (user decision 2026-11-23): firepfn/encoding.py (public;
+      firepfn/eval/encoding.py moved there) TargetEncodedClassifier(min_levels=500,
+      skip_datetime=True) + OrdinalEncodedClassifier via make_dataframe_classifier; default in
+      `firepfn.eval.tabarena` (--no-target-encode = shipped-results protocol). CPU check
+      job_queue/staged/release_trace/check_te_encoding.py: model input bit-identical to research
+      HighCardTargetEncodeWrapper(500, skip_datetime) + SklearnCatWrapper on 2 synthetic + 10
+      BeyondArena tables. Open: shipped FIRE-PFN rows in results/ are WITHOUT te (131 e140,
+      ordinal only) -- rerun with te500 (and f_classif_sub?) before the paper numbers are final,
+      or keep both rows; the classifier itself (numeric input) is unchanged.
+- [x] ID guard (user, 2026-11-23; research HydraPFN_135_e130_fsub_te500_idguard):
+      TargetEncodedClassifier(skip_id_like=True, id_lift=0.8, id_min_rows=2.0) by default --
+      entity-ID-like columns stay ordinal. CLI --no-id-guard. check_te_encoding.py (research
+      wrapper with skip_id_like=True): bit-identical on 2 synthetic (with an entity-ID column) + 11
+      BeyondArena tables incl. amex (customer_ID: 4157 levels, 12 rows/level, lift 1.0 -> kept
+      ordinal; target-encoded without the guard). Not ported: IdColumnDropWrapper (_dropid).
+- [x] Default feature_selection = "f_classif_sub" (user decision 2026-11-23): ANOVA F on <= 20k
+      stratified rows, seed random_state=42 as in research (HydraPFNClassifier2). Shipped
+      results/ used "f_classif"; differs only on tables with > 200 features and > 20k rows.
+- [x] Cross-attention temperature cap REMOVED from the release (user, 2026-11-23): no
+      len_temp_max_ctx parameter, no len_temp_n_max in CrossAttention. Reason: paired results
+      show no benefit -- 133 e190 tcap32k vs none +0.0012 BeyondArena (22 tasks, 12/10), -0.0004
+      TALENT; 131 v2 vs fsub-only ~0; all within the rerun noise of identical settings
+      (131 ref vs f_classif). Open: one TALENT task differs by 0.06 AUC
+      between two runs of identical settings -- investigate before final paper numbers.
 - [ ] Paper plots in the research repo use 133 e110 as FIRE-PFN (display_names.py); switch to 131 e140.
 - [ ] Classifier defaults: decide after the v2_eval pool (f_classif_sub, len_temp_max_ctx, extra_trees_fast).

@@ -13,7 +13,12 @@ out-of-memory error cannot affect later sizes):
 
 The number of test rows is fixed (default 1000), so the curve shows the cost of the labelled
 context. Data: sklearn's make_classification. Once a size fails (OOM, error, timeout) or takes
-longer than ``--max-seconds``, larger sizes are skipped. The paper's grid:
+longer than ``--max-seconds``, larger sizes are skipped.
+
+``status`` per row: ``ok``; ``oom`` / ``error`` (message in ``error``); ``timeout`` (the per-size
+process was killed, no message); ``exit<code>``; ``over_budget`` -- a valid measurement (times,
+memory and AUC filled in) that took longer than ``--max-seconds``, so it is the last size tried.
+Treat ``ok`` and ``over_budget`` rows as measurements. The paper's grid:
 
     for F in 20 200 500; do
       python -m firepfn.eval.runtime --n-features $F --output results/runtime/f${F}_mine.csv
@@ -170,13 +175,15 @@ def main(argv=None):
             continue
         print(f"=== n_train={n} ===", flush=True)
         row = {**run_one(ctx, args.name, kwargs, n, a, args.timeout), **meta}
+        if row["status"] == "ok" and row.get("total_time", 0) > args.max_seconds:
+            row["status"] = "over_budget"
         print({k: row.get(k) for k in ("status", "fit_time", "pred_time", "total_time",
                                        "peak_gpu_mem_gb", "roc_auc")}, flush=True)
         df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
         tmp = out.with_suffix(out.suffix + ".tmp")
         df.to_csv(tmp, index=False)
         tmp.replace(out)
-        if row["status"] != "ok" or row.get("total_time", 0) > args.max_seconds:
+        if row["status"] != "ok":
             print("--> no larger sizes", flush=True)
             stopped = True
     print(f"Results in {out}", flush=True)

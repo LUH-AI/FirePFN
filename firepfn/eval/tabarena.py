@@ -89,9 +89,16 @@ def prefetch() -> None:
 # ---------------------------------------------------------------------------------------------- #
 
 def make_model(model_kwargs: dict):
+    """FIREPFNClassifier(**model_kwargs) behind the DataFrame encoding of firepfn.encoding.
+    The keys "target_encode_min_levels" (default 500; None = off) and "id_guard" (default True)
+    are passed to the encoding."""
     from firepfn import FIREPFNClassifier
-    from firepfn.eval.encoding import OrdinalEncodedClassifier
-    return OrdinalEncodedClassifier(FIREPFNClassifier(**model_kwargs))
+    from firepfn.encoding import make_dataframe_classifier
+    kw = dict(model_kwargs)
+    te = kw.pop("target_encode_min_levels", 500)
+    id_guard = kw.pop("id_guard", True)
+    return make_dataframe_classifier(FIREPFNClassifier(**kw), target_encode_min_levels=te,
+                                     skip_id_like=id_guard)
 
 
 def _synthetic_like(X: pd.DataFrame, n_rows: int, rng) -> pd.DataFrame:
@@ -324,12 +331,21 @@ def main(argv=None):
                      choices=["binary", "multiclass"])
     run.add_argument("--split-timeout", type=int, default=1800, help="seconds per split")
     run.add_argument("--no-warmup", action="store_true")
+    run.add_argument("--target-encode-min-levels", type=int, default=500,
+                     help="target-encode categoricals with more levels than this (date-like kept)")
+    run.add_argument("--no-target-encode", action="store_true",
+                     help="ordinal-encode every categorical (protocol of the shipped results)")
+    run.add_argument("--no-id-guard", action="store_true",
+                     help="also target-encode entity-ID-like columns")
     args = ap.parse_args(argv)
 
     if args.cmd == "prefetch":
         prefetch()
         return
-    kwargs = {"model_path": args.model_path, "n_estimators": args.n_estimators}
+    kwargs = {"model_path": args.model_path, "n_estimators": args.n_estimators,
+              "target_encode_min_levels": (None if args.no_target_encode
+                                           else args.target_encode_min_levels),
+              "id_guard": not args.no_id_guard}
     for kv in args.set:
         k, _, v = kv.partition("=")
         kwargs[k] = json.loads(v)

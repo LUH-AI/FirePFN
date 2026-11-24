@@ -31,9 +31,28 @@ clf.fit(X_train, y_train)
 proba = clf.predict_proba(X_test)
 ```
 
-The defaults are the evaluation protocol of the paper: at most 200 features (ANOVA F-score
-selection), one ensemble member, softmax temperature 0.8, bf16. See `FIREPFNClassifier`'s
+Defaults: at most 200 features (ANOVA F-score selection, scored on at most 20k stratified
+training rows: `feature_selection="f_classif_sub"`), one ensemble member, softmax temperature
+0.8, bf16. The shipped `results/` used `feature_selection="f_classif"` (scored on all rows); the
+two differ only on tables with more than 200 features and more than 20k training rows. See `FIREPFNClassifier`'s
 docstring for the options (ensembling, many-class strategies, context subsampling).
+
+`FIREPFNClassifier` takes numeric arrays (NaN allowed). For pandas DataFrames with categorical or
+string columns, wrap it:
+
+```python
+from firepfn.encoding import make_dataframe_classifier
+
+clf = make_dataframe_classifier(FIREPFNClassifier(model_path="fire-pfn.ckpt"))
+clf.fit(X_train_df, y_train)
+proba = clf.predict_proba(X_test_df)
+```
+
+Categorical columns with more than 500 distinct training values are replaced by their
+out-of-fold target encoding, except date/time-like columns and entity-ID-like columns (levels
+repeat and the label is almost constant within a level; under grouped splits their target
+encoding would leak the label). `target_encode_min_levels=None` turns target encoding off,
+`skip_id_like=False` the ID guard. All other non-numeric columns are ordinal-encoded.
 
 ## Training
 
@@ -58,6 +77,8 @@ pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4
 # TabArena classification tasks (OpenML suite 457), official splits; resumes from --output
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache
 python -m firepfn.eval.tabarena run --model-path fire-pfn.ckpt --output my_results/tabarena.csv
+#   target encoding of > 500-level categoricals is on by default; --no-target-encode reproduces
+#   the protocol of the shipped results/ (ordinal encoding only)
 
 # fit + predict time and peak GPU memory vs. context rows (paper: 20 / 200 / 500 features)
 python -m firepfn.eval.runtime --model-path fire-pfn.ckpt --n-features 20 --output my_results/runtime_f20.csv

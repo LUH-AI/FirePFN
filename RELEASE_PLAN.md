@@ -38,8 +38,9 @@ of 2026-11-22). This repo starts with a fresh history; nothing in the old histor
   (`ctx_bucket_schedule`, seed 131), <= 100 features, 8 micro-steps/step, 8 GPUs, lr 1e-4,
   warmup 5, cosine over 250 epochs. FIRE-PFN = epoch 140.
 * Inference protocol (`HydraPFN_131_e140_f_classif`): n_estimators 1, max_features 200,
-  feature_selection f_classif, num_pcps 1. Planned v2 defaults: `f_classif_sub`,
-  `len_temp_max_ctx 32768` (pending results of pool v2_eval).
+  feature_selection f_classif, num_pcps 1. Release defaults (2026-11-23): `f_classif_sub` and
+  te500 target encoding for DataFrames; the research-only cross-attention temperature cap
+  (`len_temp_max_ctx`) was removed from the release (no benefit in the paired results).
 
 Fully merged configs: `dev/cfg_124.json` / `dev/cfg_131.json` (152 keys each; `continue_training.py`'s
 config chain evaluated with torch/wandb stubbed; `num_features_used` is a lambda in the original).

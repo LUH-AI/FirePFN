@@ -203,7 +203,8 @@ def improvability_vs_time(board: pd.DataFrame, time_col: str, out: Path):
 
 B300_GB = 268          # usable device memory reported by torch on the paper's GPU
 TIME_CAP_S = 1800      # a run above this ends a method's sweep
-STOP_LABEL = {"oom": "OOM", "error": "error", "timeout": "time limit"}
+STOP_LABEL = {"oom": "OOM", "error": "error", "timeout": "time limit", "over_budget": "> 30 min"}
+MEASURED = ("ok", "over_budget")   # over_budget rows hold valid timings (last size tried)
 
 
 def _stop_reason(g):
@@ -236,7 +237,7 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
             ax = axes[i, j]
             for model, (_, color, marker, ls, group) in STYLE.items():
                 g = d[(d["model"] == model) & (d["n_features"] == F)].sort_values("n_train")
-                ok = g[g["status"] == "ok"]
+                ok = g[g["status"].isin(MEASURED)]
                 if ok.empty or (metric == "peak_gpu_mem_gb" and group == "cpu"):
                     continue
                 lw, z = (2.4, 5) if model == "FIRE-PFN" else (1.6, 3)
@@ -301,12 +302,12 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
     fig.tight_layout(rect=(0, 0.02, 1, 0.94))
     _save(fig, out, "scaling_time_memory")
 
-    ok = d[d["status"] == "ok"]
+    ok = d[d["status"].isin(MEASURED)]
     ok.pivot_table(index=["n_features", "model"], columns="n_train", values="total_time",
                    aggfunc="first").to_csv(out / "scaling_table.csv", float_format="%.3f")
     summ = []
     for (F, model), g in d.groupby(["n_features", "model"]):
-        gok = g[g["status"] == "ok"].sort_values("n_train")
+        gok = g[g["status"].isin(MEASURED)].sort_values("n_train")
         if gok.empty:
             continue
         summ.append(dict(features=F, method=_runtime_label(model),

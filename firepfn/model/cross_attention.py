@@ -56,8 +56,7 @@ class CrossAttention(nn.Module):
     Pre-norm on query and context; the residual uses the unnormalised query. With ``len_temp``
     the queries are scaled by tau(n) = alpha_h * log(n), n = number of context rows (learned
     alpha_h per head, initialised so that tau = 1 at n = len_temp_ref_n), so the softmax does not
-    flatten out as the context grows. At inference, ``len_temp_n_max`` (attribute, default None)
-    caps the n in log(n).
+    flatten out as the context grows.
     """
 
     def __init__(self, dim: int, n_heads: int = 4, len_temp: bool = False, len_temp_ref_n: int = 1024):
@@ -66,7 +65,6 @@ class CrossAttention(nn.Module):
         self.n_heads = n_heads
         self.head_dim = dim // n_heads
         self.len_temp = len_temp
-        self.len_temp_n_max = None
         if len_temp:
             self.len_temp_alpha = nn.Parameter(torch.full((n_heads,), 1.0 / math.log(len_temp_ref_n)))
             self.len_temp_alpha._no_weight_decay = True
@@ -84,10 +82,7 @@ class CrossAttention(nn.Module):
         self.norm_kv = nn.LayerNorm(dim)
 
     def _len_temp_tau(self, n_ctx: int) -> Tensor:
-        n = n_ctx
-        if not self.training and self.len_temp_n_max:
-            n = min(n, int(self.len_temp_n_max))
-        return self.len_temp_alpha * math.log(max(n, 2))
+        return self.len_temp_alpha * math.log(max(n_ctx, 2))
 
     def forward(self, query: Tensor, context: Tensor) -> Tensor:
         """query (B, Nq, D), context (B, Nc, D) -> (B, Nq, D)."""

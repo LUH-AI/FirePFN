@@ -12,7 +12,6 @@ cache.
 """
 from __future__ import annotations
 
-import contextlib
 import os
 import warnings
 from typing import Optional
@@ -51,7 +50,7 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
     max_features : int, default=200
         Feature budget: wider tables are reduced to this many columns by ``feature_selection``;
         also the reference of the feature-count scaling.
-    feature_selection : str, default="f_classif"
+    feature_selection : str, default="f_classif_sub"
         See firepfn.preprocessing.make_preprocessing_pipeline.
     softmax_temperature : float, default=0.8
         Logits are divided by this before the softmax.
@@ -66,9 +65,6 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         Options for ClassDecomposition (e.g. {"split": "random_pair", "n_trees": 1}).
     max_context_rows : int or None, default=None
         Fit on a stratified random subset of at most this many training rows.
-    len_temp_max_ctx : int or None, default=None
-        Cap the n in the cross-attention's length temperature alpha * log(n) (e.g. at the longest
-        training context, 32768).
     precision : {"bf16", "fp16", "fp32"}, default="bf16"
         Autocast precision on GPU.
     device : str or None
@@ -81,7 +77,7 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         model_path: Optional[str] = None,
         n_estimators: int = 1,
         max_features: int = 200,
-        feature_selection: str = "f_classif",
+        feature_selection: str = "f_classif_sub",
         softmax_temperature: float = 0.8,
         average_logits: bool = True,
         feature_shift: bool = True,
@@ -89,7 +85,6 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         many_class_strategy: str = "nd",
         many_class_kwargs: Optional[dict] = None,
         max_context_rows: Optional[int] = None,
-        len_temp_max_ctx: Optional[int] = None,
         precision: str = "bf16",
         device: Optional[str] = None,
         random_state: int = 42,
@@ -105,7 +100,6 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         self.many_class_strategy = many_class_strategy
         self.many_class_kwargs = many_class_kwargs
         self.max_context_rows = max_context_rows
-        self.len_temp_max_ctx = len_temp_max_ctx
         self.precision = precision
         self.device = device
         self.random_state = random_state
@@ -137,25 +131,6 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
             raise ValueError(f"precision must be 'bf16', 'fp16' or 'fp32', got {self.precision!r}")
         return torch.amp.autocast("cuda", enabled=dtype is not None and self.device_ != "cpu",
                                   dtype=dtype or torch.float16)
-
-    def _len_temp_cap(self):
-        """Set the cross-attention's len_temp_n_max for the duration of a prediction (the model
-        object is shared between classifiers, so the previous value is restored)."""
-        if self.len_temp_max_ctx is None:
-            return contextlib.nullcontext()
-        mods = [m for m in self.model_.modules() if hasattr(m, "len_temp_alpha")]
-
-        @contextlib.contextmanager
-        def _cm():
-            prev = [m.len_temp_n_max for m in mods]
-            for m in mods:
-                m.len_temp_n_max = int(self.len_temp_max_ctx)
-            try:
-                yield
-            finally:
-                for m, v in zip(mods, prev):
-                    m.len_temp_n_max = v
-        return _cm()
 
     # ------------------------------------------------------------------ #
     #  fit
@@ -254,8 +229,7 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             X_test = self.pipeline_.transform(X_num)
-        with self._len_temp_cap():
-            return self._predict_proba_cached(X_test)
+        return self._predict_proba_cached(X_test)
 
     def _predict_proba_cached(self, X_test: np.ndarray) -> np.ndarray:
         dev = self.device_

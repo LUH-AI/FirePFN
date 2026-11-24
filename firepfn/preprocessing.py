@@ -2,7 +2,7 @@
 # Copyright (c) 2025-2026, the FIRE-PFN authors.
 """Input preprocessing (scikit-learn transformers), fit on the training rows:
 
-  1. feature selection        -- cap the table at max_features columns (FIRE-PFN: 200, f_classif)
+  1. feature selection        -- cap the table at max_features columns (FIRE-PFN: 200, f_classif_sub)
   2. DataNormalizer           -- standardize with training mean/std, clip to +-100
   3. ConstantFeatureRemover   -- drop columns constant in the training rows
   4. OutlierClipper           -- two-pass 4-sigma bounds, log-soft clipping beyond them
@@ -208,13 +208,14 @@ class FeatureCountScaler(BaseEstimator, TransformerMixin):
         return np.asarray(X, dtype=np.float32) / (self.n_features_in_ / self.max_features)
 
 
-def make_preprocessing_pipeline(max_features: int = 200, feature_selection: str = "f_classif",
+def make_preprocessing_pipeline(max_features: int = 200, feature_selection: str = "f_classif_sub",
                                 random_state: int = 0) -> Pipeline:
     """Unfitted preprocessing pipeline.
 
     feature_selection: how to cap the table at max_features columns --
-      'f_classif'        top ANOVA F-scores on all rows (FIRE-PFN default)
-      'f_classif_sub'    the same, scored on <= 20k stratified rows (faster on large tables)
+      'f_classif'        top ANOVA F-scores on all rows
+      'f_classif_sub'    the same, scored on <= 20k stratified rows (FIRE-PFN default; faster
+                         on large tables)
       'random'           random subset
       'mutual_info' / 'extra_trees'   top supervised scores on <= 10k rows
       'extra_trees_fast' extra_trees with 50 trees on <= 5k rows

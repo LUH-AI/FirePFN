@@ -51,7 +51,7 @@ for name, research_name in BENCHMARKS.items():
 rt_dir = RESEARCH / "output/runtime_scaling_2611"
 RT_COLS = ["model", "n_train", "n_features", "n_classes", "n_test", "status", "error",
            "warmup_time", "roc_auc", "n_repeats", "fit_time", "pred_time", "total_time",
-           "total_time_min", "peak_gpu_mem_gb", "n_cpus"]
+           "total_time_min", "peak_gpu_mem_gb", "n_cpus", "stop_reason", "context_cap_rows"]
 frames = []
 for f in sorted(rt_dir.glob("*.csv")):
     b = f.stem
@@ -61,6 +61,7 @@ for f in sorted(rt_dir.glob("*.csv")):
 rt = pd.concat(frames, ignore_index=True)
 rt["model"] = rt["model"].replace({FIRE: "FIRE-PFN"})
 rt = rt[rt["model"].isin(BASELINES + ["FIRE-PFN"])]
+rt["context_cap_rows"] = rt["context_cap_rows"].astype("Int64")   # NaN-padded concat -> float
 rt = rt[[c for c in RT_COLS if c in rt.columns]].sort_values(["model", "n_features", "n_train"])
 (OUT / "runtime").mkdir(parents=True, exist_ok=True)
 rt[rt["model"] != "FIRE-PFN"].to_csv(OUT / "runtime/baselines.csv", index=False)

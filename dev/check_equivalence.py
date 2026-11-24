@@ -24,7 +24,6 @@ CASES = [
     ("mc14_d30_nd", 3000, 30, 14, {}),
     ("mc5_d40_ens4", 2000, 40, 5, {"n_estimators": 4}),
     ("mc4_d260_ens3", 1500, 260, 4, {"n_estimators": 3}),
-    ("mc5_d40_lentemp", 2000, 40, 5, {"len_temp_max_ctx": 1000}),
 ]
 STREAM_CASES = [("stream_mc3_d50", 6000, 50, 3, {})]   # run with small stream/segment thresholds
 

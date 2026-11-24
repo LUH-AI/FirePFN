@@ -1,6 +1,9 @@
 """TabArena-Lite smoke run of the release runner vs. the shipped FIRE-PFN rows (same splits).
 
     python dev/check_tabarena_smoke.py RUN_CSV
+
+The shipped rows use ordinal encoding only: run with --no-target-encode, or on tasks without
+categoricals of more than 500 levels.
 """
 import sys
 from pathlib import Path
