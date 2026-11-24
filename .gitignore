@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+# checkpoints / weights are distributed via Hugging Face, never committed
+*.cpkt
+*.ckpt
+*.ckpt.json
+*.pt
+*.safetensors
+wandb/
+outputs/
+# secrets
+*token*.txt
+.env
