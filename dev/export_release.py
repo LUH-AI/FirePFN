@@ -1,6 +1,6 @@
 """Export the FIRE-PFN release checkpoint from the research training checkpoint and verify it.
 
-    python dev/export_release.py SRC.cpkt DST.ckpt
+    python dev/export_release.py SRC.cpkt DST.ckpt [--release 135-e250|131-e140]
 
 1. export (weights + complete model config + metadata; read back and compared tensor by tensor),
 2. print a summary (parameters per module, dtypes, file sizes, sha256) and write DST.json,
@@ -38,7 +38,7 @@ def datasets():
     for name, fn in [("breast_cancer", load_breast_cancer), ("wine", load_wine), ("digits", load_digits)]:
         X, y = fn(return_X_y=True)
         out[name] = (X, y)
-    # > 10 classes: nested dichotomies; > 200 features: f_classif selection
+    # > 10 classes: ECOC; > 200 features: f_classif selection
     out["synth_15cls_250feat"] = make_classification(n_samples=1500, n_features=250, n_informative=30,
                                                      n_classes=15, n_clusters_per_class=1, random_state=0)
     out["synth_binary_nan"] = make_classification(n_samples=800, n_features=20, random_state=1)
@@ -58,12 +58,27 @@ def predict_all(model_path):
     return res
 
 
-def main(src, dst):
+# Provenance of the released training checkpoints (research run names; every stage continues from the
+# previous stage's final model, the same prior and recipe with ctx buckets up to 32768 rows).
+RELEASES = {
+    "131-e140": {
+        "source_run": "hydrapfn7_131_124_ctx100 (stage 2), continued from hydrapfn7_124_kumo_large (stage 1)",
+        "source_epoch": "140",
+    },
+    "135-e250": {
+        "source_run": "hydrapfn7_135_133_ctx100_cyc3 (stage 2, lr cycle 3 of 3), continued from "
+                      "hydrapfn7_133_131_ctx100_cyc2b (cycle 2) <- hydrapfn7_131_124_ctx100 (cycle 1) "
+                      "<- hydrapfn7_124_kumo_large (stage 1)",
+        "source_epoch": "250 (final epoch of cycle 3; cycles 1-3 have 250 epochs each)",
+    },
+}
+
+
+def main(src, dst, release="135-e250"):
     from firepfn.loading import export_release_checkpoint
     meta = {
         "name": "FIRE-PFN",
-        "source_run": "hydrapfn7_131_124_ctx100 (stage 2), continued from hydrapfn7_124_kumo_large (stage 1)",
-        "source_epoch": "140",
+        **RELEASES[release],
         "source_sha256": sha256(src),
         "training_data": "synthetic only: TabICLv2 graph_scm prior (tabicl 2.2.0)",
         "license": "BSD-3-Clause for all parameters except table_encoder.*; "
@@ -103,4 +118,10 @@ def main(src, dst):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("src")
+    ap.add_argument("dst")
+    ap.add_argument("--release", choices=sorted(RELEASES), default="135-e250")
+    a = ap.parse_args()
+    main(a.src, a.dst, a.release)

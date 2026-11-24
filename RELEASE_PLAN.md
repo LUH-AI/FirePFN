@@ -29,18 +29,21 @@ of 2026-11-22). This repo starts with a fresh history; nothing in the old histor
   `d_state 64`, `expand 2`, `rope_fraction 0`; RowLinearAttentionBranch; GatedDeltaNetBranch).
   `nlayers=10` is ignored (depth = len(layer_pattern)).
 * Decoder: single CrossAttention with length-aware temperature (`cross_attn_len_temp`), 10 classes,
-  more classes via `many_class.ClassDecomposition`.
+  more classes via `many_class.ClassDecomposition` (ECOC and one-vs-rest; ECOC is the default).
 * Prior: **TabICLv2 graph_scm only** (`prior_tabicl_prob = 1.0`). The TabPFN prior_bag is
   configured but never sampled; the Kumo prior (125 line) is not used.
 * 124: from scratch, bptt 2048, 200..1025 context rows, <= 200 features, 1000 epochs,
   lr 1e-4, warmup 200.
   131: from 124 final (last_known_good = e1000), ctx-bucket schedule 256x128 .. 32768x1
   (`ctx_bucket_schedule`, seed 131), <= 100 features, 8 micro-steps/step, 8 GPUs, lr 1e-4,
-  warmup 5, cosine over 250 epochs. FIRE-PFN = epoch 140.
+  warmup 5, cosine over 250 epochs. FIRE-PFN was epoch 140 until 2026-11-24; now 135 e250 (two more
+  250-epoch cycles at lr 5e-5: 133 from 131 final, 135 from 133 final; ctx seeds 133 / 135).
 * Inference protocol (`HydraPFN_131_e140_f_classif`): n_estimators 1, max_features 200,
   feature_selection f_classif, num_pcps 1. Release defaults (2026-11-23): `f_classif_sub` and
   te500 target encoding for DataFrames; the research-only cross-attention temperature cap
   (`len_temp_max_ctx`) was removed from the release (no benefit in the paired results).
+  Since 2026-11-24 (`HydraPFN_135_final`): f_classif_sub, te500 + ID guard, max_context_rows 100k,
+  softmax_temperature 1.0 -- release defaults and shipped results.
 
 Fully merged configs: `dev/cfg_124.json` / `dev/cfg_131.json` (152 keys each; `continue_training.py`'s
 config chain evaluated with torch/wandb stubbed; `num_features_used` is a lambda in the original).

@@ -2,8 +2,9 @@
 
     python dev/check_tabarena_smoke.py RUN_CSV
 
-The shipped rows use ordinal encoding only: run with --no-target-encode, or on tasks without
-categoricals of more than 500 levels.
+The shipped rows were run with the release defaults (HydraPFN_135_final: f_classif_sub, te500 + ID
+guard, 100k-row context cap, softmax temperature 1.0); run the release runner with its defaults and
+the 135 e250 release checkpoint. Expect differences up to ~1e-2 AUC from bf16 / autotuning noise.
 """
 import sys
 from pathlib import Path

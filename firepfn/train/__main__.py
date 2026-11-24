@@ -7,6 +7,11 @@
     # stage 2, 8 GPUs, from the final stage-1 model
     torchrun --nproc_per_node=8 -m firepfn.train --config stage2 --out runs/stage2 \\
         --init runs/stage1/stage1_epoch1000.ckpt
+    # two more stage-2 lr cycles, each from the previous cycle's final model (released: cyc3 e250)
+    torchrun --nproc_per_node=8 -m firepfn.train --config stage2_cyc2 --out runs/stage2_cyc2 \\
+        --init runs/stage2/stage2_epoch250.ckpt
+    torchrun --nproc_per_node=8 -m firepfn.train --config stage2_cyc3 --out runs/stage2_cyc3 \\
+        --init runs/stage2_cyc2/stage2_cyc2_epoch250.ckpt
 
 Override single config values with --set key=value (JSON values), e.g. --set epochs=10.
 """
@@ -41,8 +46,9 @@ def main(argv=None):
             cfg[key] = json.loads(value)
         except json.JSONDecodeError:
             cfg[key] = value
-    if args.config == "stage2" and not (args.init or args.resume):
-        ap.error("stage2 starts from the stage-1 model: pass --init <stage-1 checkpoint>")
+    if args.config.startswith("stage2") and not (args.init or args.resume):
+        ap.error(f"{args.config} starts from the previous model (stage 1 or the previous stage-2 "
+                 "cycle): pass --init <checkpoint>")
     train(cfg, args.out, init_checkpoint=args.init, resume=args.resume, seed=args.seed,
           use_wandb=args.wandb, run_name=args.name or args.config)
 

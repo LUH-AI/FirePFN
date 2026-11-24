@@ -153,7 +153,9 @@ def main(argv=None):
                     help="per-size process timeout, warmup included")
     args = ap.parse_args(argv)
 
-    kwargs = {"model_path": args.model_path}
+    # The full training set as context (no 100k-row cap): the grid measures how FIRE-PFN scales
+    # with the context size. --set max_context_rows=100000 gives the capped default instead.
+    kwargs = {"model_path": args.model_path, "max_context_rows": None}
     for kv in args.set:
         k, _, v = kv.partition("=")
         kwargs[k] = json.loads(v)

@@ -52,19 +52,23 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         also the reference of the feature-count scaling.
     feature_selection : str, default="f_classif_sub"
         See firepfn.preprocessing.make_preprocessing_pipeline.
-    softmax_temperature : float, default=0.8
+    softmax_temperature : float, default=1.0
         Logits are divided by this before the softmax.
     average_logits : bool, default=True
         Average member logits (True) or probabilities (False).
     feature_shift, row_shift : bool, default=True
         Use feature / context-row shifts across ensemble members.
-    many_class_strategy : {"nd", "ecoc", "ovr", "error"}, default="nd"
+    many_class_strategy : {"ecoc", "ovr", "error"}, default="ecoc"
         More classes than the model's 10 outputs: decompose into base problems (see
-        firepfn.many_class); "error" raises instead.
+        firepfn.many_class): "ecoc" error-correcting output codes (each base problem gives 9
+        classes their own label and merges the rest), "ovr" one-vs-rest; "error" raises instead.
     many_class_kwargs : dict or None
-        Options for ClassDecomposition (e.g. {"split": "random_pair", "n_trees": 1}).
-    max_context_rows : int or None, default=None
-        Fit on a stratified random subset of at most this many training rows.
+        Options for ClassDecomposition (e.g. {"n_columns": 12} for "ecoc").
+    max_context_rows : int or None, default=100_000
+        Fit on a stratified random subset (seeded by ``random_state``) of at most this many
+        training rows. FIRE-PFN was trained on contexts of up to 32,768 rows; beyond ~100k rows
+        more context no longer pays for its cost. None uses every training row (linear cost, runs
+        to millions of rows on one GPU).
     precision : {"bf16", "fp16", "fp32"}, default="bf16"
         Autocast precision on GPU.
     device : str or None
@@ -78,13 +82,13 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         n_estimators: int = 1,
         max_features: int = 200,
         feature_selection: str = "f_classif_sub",
-        softmax_temperature: float = 0.8,
+        softmax_temperature: float = 1.0,
         average_logits: bool = True,
         feature_shift: bool = True,
         row_shift: bool = True,
-        many_class_strategy: str = "nd",
+        many_class_strategy: str = "ecoc",
         many_class_kwargs: Optional[dict] = None,
-        max_context_rows: Optional[int] = None,
+        max_context_rows: Optional[int] = 100_000,
         precision: str = "bf16",
         device: Optional[str] = None,
         random_state: int = 42,
@@ -162,7 +166,7 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         if self.n_classes_ > n_out:
             if self.many_class_strategy == "error":
                 raise ValueError(f"{self.n_classes_} classes but the model predicts at most {n_out}; "
-                                 f"set many_class_strategy to 'nd', 'ecoc' or 'ovr'.")
+                                 f"set many_class_strategy to 'ecoc' or 'ovr'.")
             from firepfn.many_class import ClassDecomposition
             base = sklearn.base.clone(self).set_params(many_class_strategy="error")
             self.decomposition_ = ClassDecomposition(

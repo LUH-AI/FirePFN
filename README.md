@@ -7,7 +7,7 @@ Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes t
 bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks in the pattern
 `ssm, ssm, attn, ssm, deltanet, attn`. Query rows then read the context through a cross-attention
 with a length-aware temperature, and a decoder predicts up to 10 classes; more classes are handled
-by nested dichotomies. The model was trained only on synthetic tables from the TabICLv2
+by error-correcting output codes (ECOC). The model was trained only on synthetic tables from the TabICLv2
 `graph_scm` prior. Its cost is linear in the number of context rows, and it handles millions of
 rows on one GPU.
 
@@ -31,11 +31,11 @@ clf.fit(X_train, y_train)
 proba = clf.predict_proba(X_test)
 ```
 
-Defaults: at most 200 features (ANOVA F-score selection, scored on at most 20k stratified
-training rows: `feature_selection="f_classif_sub"`), one ensemble member, softmax temperature
-0.8, bf16. The shipped `results/` used `feature_selection="f_classif"` (scored on all rows); the
-two differ only on tables with more than 200 features and more than 20k training rows. See `FIREPFNClassifier`'s
-docstring for the options (ensembling, many-class strategies, context subsampling).
+Defaults (the protocol of the shipped `results/`): at most 200 features (ANOVA F-score
+selection, scored on at most 20k stratified training rows: `feature_selection="f_classif_sub"`),
+at most 100,000 context rows (a stratified random subset of larger training sets:
+`max_context_rows=100_000`; `None` uses every row), one ensemble member, softmax temperature 1.0,
+bf16. See `FIREPFNClassifier`'s docstring for the options (ensembling, many-class strategies).
 
 `FIREPFNClassifier` takes numeric arrays (NaN allowed). For pandas DataFrames with categorical or
 string columns, wrap it:
@@ -65,8 +65,19 @@ torchrun --nproc_per_node=8 -m firepfn.train --config stage2 --out runs/stage2 \
     --init runs/stage1/stage1_epoch1000.ckpt
 ```
 
+Stage 2 was run for three 250-epoch cosine learning-rate cycles, each continuing from the
+previous cycle's final model (`stage2`, then `stage2_cyc2` and `stage2_cyc3` at peak lr 5e-5):
+
+```bash
+torchrun --nproc_per_node=8 -m firepfn.train --config stage2_cyc2 --out runs/stage2_cyc2 \
+    --init runs/stage2/stage2_epoch250.ckpt
+torchrun --nproc_per_node=8 -m firepfn.train --config stage2_cyc3 --out runs/stage2_cyc3 \
+    --init runs/stage2_cyc2/stage2_cyc2_epoch250.ckpt
+```
+
 Training uses only synthetic tables from the TabICLv2 `graph_scm` prior. The released checkpoint
-is stage 2 at epoch 140. See `firepfn/train/configs.py` for all hyperparameters.
+is the final model of `stage2_cyc3` (epoch 250). See `firepfn/train/configs.py` for all
+hyperparameters.
 
 ## Evaluation
 
@@ -77,10 +88,11 @@ pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4
 # TabArena classification tasks (OpenML suite 457), official splits; resumes from --output
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache
 python -m firepfn.eval.tabarena run --model-path fire-pfn.ckpt --output my_results/tabarena.csv
-#   target encoding of > 500-level categoricals is on by default; --no-target-encode reproduces
-#   the protocol of the shipped results/ (ordinal encoding only)
+#   defaults = protocol of the shipped results/ (te500 + ID guard, f_classif_sub, 100k context
+#   cap, T=1.0); --no-target-encode / --no-id-guard switch the encoding steps off
 
-# fit + predict time and peak GPU memory vs. context rows (paper: 20 / 200 / 500 features)
+# fit + predict time and peak GPU memory vs. context rows (paper: 20 / 200 / 500 features);
+# runs without the 100k context cap, i.e. on the full context
 python -m firepfn.eval.runtime --model-path fire-pfn.ckpt --n-features 20 --output my_results/runtime_f20.csv
 
 # leaderboard (CSV + LaTeX) and plots; your rows replace the shipped FIRE-PFN rows of the same name
@@ -99,6 +111,10 @@ Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 | `results/beyondarena/` | BeyondArena (random, grouped and temporal splits) | 98 | up to 5 repeats x 3 folds |
 | `results/ramanbench/` | RamanBench | 21 | 3 folds |
 | `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 16M rows) | -- | -- |
+
+The FIRE-PFN rows are the released checkpoint with the default settings above. The runtime rows
+were measured without the context cap with the same architecture and settings at an earlier
+epoch of the same training run (timing does not depend on the weights).
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with
 RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The same

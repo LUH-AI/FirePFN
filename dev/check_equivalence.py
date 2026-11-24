@@ -21,7 +21,7 @@ CASES = [
     ("bin_d20", 1500, 20, 2, {}),
     ("mc5_d40", 2000, 40, 5, {}),
     ("mc3_d260_fsel", 1500, 260, 3, {}),
-    ("mc14_d30_nd", 3000, 30, 14, {}),
+    ("mc14_d30_ecoc", 3000, 30, 14, {"many_class_strategy": "ecoc_rest"}),   # > 10 classes
     ("mc5_d40_ens4", 2000, 40, 5, {"n_estimators": 4}),
     ("mc4_d260_ens3", 1500, 260, 4, {"n_estimators": 3}),
 ]
@@ -75,7 +75,12 @@ def run(side, out):
         from firepfn import FIREPFNClassifier
 
         def make(kw):
-            return FIREPFNClassifier(model_path=CKPT, **kw)
+            # Research classifier defaults (the release defaults are T=1.0 and a 100k-row cap).
+            kw = dict(kw)
+            if kw.get("many_class_strategy") == "ecoc_rest":     # research name of the release "ecoc"
+                kw["many_class_strategy"] = "ecoc"
+            return FIREPFNClassifier(model_path=CKPT, **{"softmax_temperature": 0.8,
+                                                         "max_context_rows": None, **kw})
     if os.environ.get("EQ_PIN_AUTOTUNE") == "1":
         pin_autotune()
     res = {}
