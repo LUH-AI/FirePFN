@@ -22,6 +22,9 @@ CASES = [
     ("mc5_d40", 2000, 40, 5, {}),
     ("mc3_d260_fsel", 1500, 260, 3, {}),
     ("mc14_d30_ecoc", 3000, 30, 14, {"many_class_strategy": "ecoc_rest"}),   # > 10 classes
+    # balanced class tree: research "tree" with enc_view "standard" (every node an ordinary fit)
+    ("mc14_d30_tree", 3000, 30, 14, {"many_class_strategy": "tree_node"}),
+    ("mc105_d30_tree", 6000, 30, 105, {"many_class_strategy": "tree_node"}),    # 11 + 10-class groups
     ("mc5_d40_ens4", 2000, 40, 5, {"n_estimators": 4}),
     ("mc4_d260_ens3", 1500, 260, 4, {"n_estimators": 3}),
 ]
@@ -68,6 +71,8 @@ def run(side, out):
 
         def make(kw):
             kw = dict(kw)
+            if kw.get("many_class_strategy") == "tree_node":
+                kw.update(many_class_strategy="tree", many_class_kwargs={"enc_view": "standard"})
             # HydraPFN_131_e140_f_classif (hydrapfn/eval/bench/model_config.py)
             return HydraPFNClassifier2(checkpoint_path=CKPT, n_estimators=kw.pop("n_estimators", 1),
                                        max_features=200, num_pcps=1, feature_selection="f_classif", **kw)
@@ -75,12 +80,14 @@ def run(side, out):
         from firepfn import FIREPFNClassifier
 
         def make(kw):
-            # Research classifier defaults (the release defaults are T=1.0 and a 100k-row cap).
+            # Research classifier defaults (the release defaults are T=1.0, a 100k-row cap and
+            # two ensemble members).
             kw = dict(kw)
-            if kw.get("many_class_strategy") == "ecoc_rest":     # research name of the release "ecoc"
-                kw["many_class_strategy"] = "ecoc"
+            kw["many_class_strategy"] = {"ecoc_rest": "ecoc", "tree_node": "tree"}.get(
+                kw.get("many_class_strategy"), kw.get("many_class_strategy", "tree"))
             return FIREPFNClassifier(model_path=CKPT, **{"softmax_temperature": 0.8,
-                                                         "max_context_rows": None, **kw})
+                                                         "max_context_rows": None,
+                                                         "n_estimators": 1, **kw})
     if os.environ.get("EQ_PIN_AUTOTUNE") == "1":
         pin_autotune()
     res = {}

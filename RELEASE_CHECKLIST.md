@@ -91,6 +91,80 @@ Decided (2026-11-22): name **FIRE-PFN** (package `firepfn`, distribution `fire-p
       on those tasks are the ECOC rows; improvability TALENT 20.72 -> 21.02, BeyondArena 10.58 ->
       10.61, RamanBench 57.00 -> 54.68, ranks unchanged (7/7/5/8). dev/check_equivalence.py (135
       e250, autotune pinned): release == research incl. the ECOC case (max|dp| = 0).
+- [x] Analysis uses TabArena's bencheval (user, 2026-11-24): firepfn.eval.analysis leaderboard =
+      bencheval.tabarena.TabArena (improvability, Elo calibrated to RandomForest = 1000, win rate,
+      mean rank, bootstrap CIs; seeded); improvability identical to the former own implementation
+      (max diff 0 pp on TabArena and TALENT, 7e-15 vs the research analysis on all four).
+      Runtimes as on tabarena.ai: train time per 1K TRAIN rows, inference time per 1K TEST rows,
+      separate, median over the common tasks (fit + predict per 1K removed). TabArena result rows
+      now carry n_train / n_test (dev/build_results.py derives them from the OpenML splits; the
+      runner records them). dev/check_analysis.py: all 4 benchmarks PASS, runtimes == independent pandas
+      computation (1e-16). Runtime ranks of FIRE-PFN (median s / 1K): train 2nd / 1st / 1st / 2nd and
+      inference 4th / 4th / 4th / 5th of 13 on TabArena / TALENT / BeyondArena / RamanBench; among the
+      10 foundation models it is 2nd on inference everywhere (behind LightPFN, which subsamples to
+      20k, and TabDPT on RamanBench). Baselines run with 1 ensemble member (see the open item on
+      package-default ensembles).
+- [x] Many-class default = balanced class tree (user, 2026-11-24): firepfn/class_tree.py (groups of
+      <= 10 classes per node, branch probabilities multiplied along the path; TabICL / Inpriora
+      grouping); FIREPFNClassifier many_class_strategy "tree" (default), "ecoc", "ovr", "error".
+      Feature selection once on all classes, then one ordinary model state per node on the rows of its
+      classes (same member config / class + feature shifts as a <= 10-class fit; n_estimators > 1 works).
+      cache build / predict refactored into _make_state / _predict_state (<= 10-class numerics
+      unchanged). Why not a shared encoder pass (TabICL style): the Kumo encoder reads the context
+      labels; one pass with proxy labels cost 1.3 AUC pts / 5 acc pts on the 20 many-class tasks (per level:
+      0.5 / 2.5 pts); the speed of the tree comes from encoding only the node's own rows.
+      On the 20 tasks with > 10 classes (same 76 splits): AUC 0.9448 (ECOC 0.9478, ND 0.9469),
+      log-loss 0.892 (0.891, 0.874), accuracy 0.721 (0.741, 0.726), time per split 0.33 s mean / 0.17 s
+      median (ECOC 0.95 / 0.42, ND 1.54 / 1.10). dev/check_equivalence.py (135 e250, autotune pinned):
+      release == research for the 14- and 105-class trees (max|dp| = 0; the first run differed because the
+      research prototype used the identity member, the standard path rotates classes / features).
+      results/ FIRE-PFN rows on those tasks = HydraPFN_135_final_tree_std (dev/build_results.py); analysis
+      check PASS on all 4 benchmarks. Improvability (rank of 13): TabArena 10.99 (7th), TALENT 20.72 (7th),
+      BeyondArena 10.81 (5th), RamanBench 56.70 (8th); Elo 1670 / 1456 / 1483 / 1445. Median runtimes
+      s / 1K train + infer: 0.0235 + 0.0142, 0.0145 + 0.0148, 0.0366 + 0.0291, 0.0943 + 0.0904.
+      Open: skipping leaves a test row is unlikely to reach (not implemented).
+- [x] Faster preprocessing, bit-identical (user, 2026-11-24): profile of TabArena 363683 / 363616 showed the
+      preprocessing pipeline at 0.3-0.4 s per fit (a quarter of the fit time), of which the F-score
+      selection is only 0.06 s; the OutlierClipper (0.16-0.20 s), Normalizer and ConstantFeatureRemover
+      dominate. firepfn/preprocessing.py: ConstantFeatureRemover = min == max per column instead of
+      np.unique per column (exact incl. NaN handling); elementwise transforms of DataNormalizer and
+      OutlierClipper on ~1 MB blocks (row blocks for C-ordered, column slabs for F-ordered input),
+      no threads (they made the whole pipeline slower / noisier), skipped for tables < 32 columns.
+      The fits stay single-pass: column sums depend on summation order and memory layout (found by
+      dev/check_preprocessing.py: a 1-column block or a C-ordered copy of an F-ordered table rounds
+      differently). dev/check_preprocessing.py: statistics and train / test transforms bit-identical to the
+      original code on 96 tables (C and F order, NaN / inf / constant / all-NaN columns); dev/check_equivalence.py
+      release == research still max|dp| = 0. Pipeline time (no selection): 33k x 212 249 -> 200 ms,
+      51k x 170 338 -> 268 ms, 48k x 47 82 -> 71 ms, 100k x 10 unchanged (about 20% of the preprocessing,
+      0.05-0.07 s per fit). More would need the fits on the GPU (changes the numbers at ~1e-6).
 - [ ] Open: extra_trees_fast instead of f_classif_sub (HydraPFN_135_final_etfast, running on
       ai-n011; 135 e130 etfast: RamanBench +0.023 AUC). Switching would need a rebuild of results/.
 - [ ] Open: TabArena-Lite smoke + dev/export_release.py PASS on the 135 e250 release checkpoint.
+- [ ] Speedups of 2026-11-25 ported from research (user: "update the release repo with today's
+      changes"), all bit-identical except binary-only target encoding (a protocol change):
+      * firepfn/encoding.py: vectorised `_OrdinalEncoder` (== sklearn OrdinalEncoder, research
+        verified on 179 tasks x 3 modes) and `_BinaryTargetEncoder` (== sklearn TargetEncoder on
+        binary targets, research verified on 38 tasks / 246 columns); TargetEncodedClassifier
+        binary_only=True by default (multiclass tasks pass through; make_dataframe_classifier
+        target_encode_binary_only).
+      * firepfn/model/triton_rope.py (new): fused RoPE + GatedLogScale tail; triton_rmsnorm.py:
+        strided-input kernel (no .contiguous() copy). Hooks in kumo.py; off with
+        FIREPFN_FUSED_ROPE=0 / FIREPFN_FUSED_GATE=0 / FIREPFN_FUSED_RMSNORM_STRIDED=0.
+        Research: APSFailure fit 1649 -> 1303 ms, predict 597 -> 456 ms.
+      * firepfn/eval/tabarena.py `_synthetic_like`: warmup draws every observed value of integer /
+        low-cardinality / categorical columns, keeps missingness, so warmup and timed run have the
+        same shapes (research: matched on 357/357 tasks; 363706 fit +30 ms first-call cost gone).
+      Checks: job 9474814 (job_queue/staged/release_trace/rel_check_2511.sh): kernel tests,
+      release fused == unfused and release == research (pinned autotune, 135 e250),
+      check_te_encoding.py (4-class synthetic now expects no target encoding).
+      results/: FIRE-PFN rows rerun with this code (research HydraPFN_135_final_tree_std on all
+      tasks, pool relfinal_2511, array 9474750), runtime grid rerun (pool relfinal_runtime_2511,
+      array 9474797, f{F}_hydrapfn_135_e130_final_nocap_2511.csv); dev/build_results.py +
+      dev/check_analysis.py take these files.
+      Benchmarks rebuilt 2026-11-25 (`dev/build_results.py ... --skip-runtime`; previous results/ in
+      research output/backup_release_results_pre_relfinal_2511/): all 2303 splits, AUC unchanged
+      (max per-split |diff| 0.007), dev/check_analysis.py PASS on all 4. FIRE-PFN median s / 1K
+      train / infer (rank of 13): TabArena 0.0156 (1) / 0.0106 (4), TALENT 0.0116 (1) / 0.0119 (3),
+      BeyondArena 0.0300 (1) / 0.0206 (4), RamanBench 0.0779 (1) / 0.0660 (4). Improvability
+      10.99 / 20.67 / 10.87 / 56.70 (ranks 7 / 7 / 5 / 8). Open: results/runtime/ once array
+      9474797 (f200 / f500) finishes, then rebuild without --skip-runtime.

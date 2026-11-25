@@ -180,7 +180,9 @@ def improvability_leaderboard(df, reference="RandomForest", bootstrap_seed=0) ->
     task) mean error over splits; 1 - best_error / error, averaged over tasks, in %), Elo
     (calibrated to 1000 for `reference`), win rate and mean rank, with 95% bootstrap intervals
     (``elo+/-``, ``improvability+/-``), plus the mean ROC AUC and the mean / median over tasks of
-    the train time per 1K training rows and the inference time per 1K test rows."""
+    the train time per 1K training rows and the inference time per 1K test rows. Runtimes are
+    aggregated here, exactly as bencheval does (mean over splits per task, then mean / median over
+    tasks), because they are missing (NaN) on imputed splits and bencheval requires dense columns."""
     try:
         from bencheval.tabarena import TabArena
     except ImportError as e:  # pragma: no cover
@@ -190,22 +192,23 @@ def improvability_leaderboard(df, reference="RandomForest", bootstrap_seed=0) ->
     time_cols = [c for c in TIME_COLS if c in df.columns]
     d = df.rename(columns={"model": "method", "task_id": "task", "error": "metric_error"})
     d = d.assign(seed=d["repeat"].astype(str) + "_" + d["fold"].astype(str))
-    d = d[["method", "task", "seed", "metric_error", *time_cols]]
+    d = d[["method", "task", "seed", "metric_error"]]
     bench = TabArena(method_col="method", task_col="task", error_col="metric_error",
-                     columns_to_agg_extra=time_cols, seed_column="seed")
+                     columns_to_agg_extra=[], seed_column="seed")
     np.random.seed(bootstrap_seed)   # the bootstrap intervals
     lb = bench.leaderboard(d, average_seeds=True, include_elo=True, include_winrate=True,
                            include_improvability=True,
                            elo_kwargs={"calibration_framework": reference, "calibration_elo": 1000})
     keep = ["elo", "elo+", "elo-", "rank", "winrate", "improvability", "improvability+",
-            "improvability-", *time_cols, *[f"median_{c}" for c in time_cols]]
+            "improvability-"]
     board = lb[[c for c in keep if c in lb.columns]].copy()
     for c in ("improvability", "improvability+", "improvability-"):
         board[c] *= 100
     board = board.rename(columns={"rank": "mean_rank"})
-    per_task = df.groupby(["task_id", "model"])[["roc_auc"]].mean().reset_index()
-    extra = per_task.groupby("model").agg(mean_roc_auc=("roc_auc", "mean"),
-                                          n_tasks=("task_id", "nunique"))
+    per_task = df.groupby(["task_id", "model"])[["roc_auc", *time_cols]].mean().reset_index()
+    g = per_task.groupby("model")
+    extra = pd.concat([g.agg(mean_roc_auc=("roc_auc", "mean"), n_tasks=("task_id", "nunique")),
+                       g[time_cols].mean(), g[time_cols].median().add_prefix("median_")], axis=1)
     board = board.join(extra)
     board.index.name = "model"
     return board.sort_values("improvability").reset_index()

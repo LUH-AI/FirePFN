@@ -44,7 +44,7 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
     ----------
     model_path : str
         Checkpoint file (release or training format, see firepfn.loading).
-    n_estimators : int, default=1
+    n_estimators : int, default=2
         Ensemble members; each sees its own circular class shift, feature shift and context-row
         shift of the data (see firepfn.ensemble). Logits are averaged.
     max_features : int, default=200
@@ -58,12 +58,15 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         Average member logits (True) or probabilities (False).
     feature_shift, row_shift : bool, default=True
         Use feature / context-row shifts across ensemble members.
-    many_class_strategy : {"ecoc", "ovr", "error"}, default="ecoc"
-        More classes than the model's 10 outputs: decompose into base problems (see
-        firepfn.many_class): "ecoc" error-correcting output codes (each base problem gives 9
-        classes their own label and merges the rest), "ovr" one-vs-rest; "error" raises instead.
+    many_class_strategy : {"tree", "ecoc", "ovr", "error"}, default="tree"
+        More classes than the model's 10 outputs. "tree": a balanced class tree with at most 10
+        classes per node (firepfn.class_tree); every node is fitted on the rows of its own classes
+        and branch probabilities multiply along the path (fast: no full-table pass per base
+        problem). "ecoc" (error-correcting output codes: more accurate, slower) and "ovr"
+        (one-vs-rest) decompose into base problems that are each fitted by a copy of this
+        classifier on all rows (firepfn.many_class). "error" raises instead.
     many_class_kwargs : dict or None
-        Options for ClassDecomposition (e.g. {"n_columns": 12} for "ecoc").
+        Options for ClassDecomposition ("ecoc", "ovr"), e.g. {"n_columns": 12} for "ecoc".
     max_context_rows : int or None, default=100_000
         Fit on a stratified random subset (seeded by ``random_state``) of at most this many
         training rows. FIRE-PFN was trained on contexts of up to 32,768 rows; beyond ~100k rows
@@ -79,14 +82,14 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
     def __init__(
         self,
         model_path: Optional[str] = None,
-        n_estimators: int = 1,
+        n_estimators: int = 2,
         max_features: int = 200,
         feature_selection: str = "f_classif_sub",
         softmax_temperature: float = 1.0,
         average_logits: bool = True,
         feature_shift: bool = True,
         row_shift: bool = True,
-        many_class_strategy: str = "ecoc",
+        many_class_strategy: str = "tree",
         many_class_kwargs: Optional[dict] = None,
         max_context_rows: Optional[int] = 100_000,
         precision: str = "bf16",
@@ -163,10 +166,14 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         X_num = np.asarray(X, dtype=np.float32)
 
         self.decomposition_ = None
+        self.tree_ = None
+        self.state_ = None
         if self.n_classes_ > n_out:
+            if self.many_class_strategy == "tree":
+                return self._fit_class_tree(X_num, y_enc, n_out)
             if self.many_class_strategy == "error":
                 raise ValueError(f"{self.n_classes_} classes but the model predicts at most {n_out}; "
-                                 f"set many_class_strategy to 'ecoc' or 'ovr'.")
+                                 f"set many_class_strategy to 'tree', 'ecoc' or 'ovr'.")
             from firepfn.many_class import ClassDecomposition
             base = sklearn.base.clone(self).set_params(many_class_strategy="error")
             self.decomposition_ = ClassDecomposition(
@@ -174,6 +181,11 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
                 random_state=self.random_state, **(self.many_class_kwargs or {})).fit(X_num, y_enc)
             return self
 
+        X_train = self._fit_pipeline(X_num, y_enc)
+        self.state_ = self._make_state(X_train, torch.tensor(y_enc, dtype=torch.float32))
+        return self
+
+    def _fit_pipeline(self, X_num: np.ndarray, y_enc: np.ndarray) -> torch.Tensor:
         from firepfn.preprocessing import make_preprocessing_pipeline
         self.pipeline_ = make_preprocessing_pipeline(max_features=self.max_features,
                                                      feature_selection=self.feature_selection,
@@ -181,12 +193,21 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             X_train = self.pipeline_.fit_transform(X_num, y_enc)
-        self._build_context_caches(torch.tensor(X_train, dtype=torch.float32),
-                                   torch.tensor(y_enc, dtype=torch.float32))
+        return torch.tensor(X_train, dtype=torch.float32)
+
+    def _fit_class_tree(self, X_num: np.ndarray, y_enc: np.ndarray, n_out: int):
+        """Preprocess once (feature selection on all classes), then fit one model state per node of
+        the balanced class tree on the rows of the node's classes."""
+        from firepfn.class_tree import build_tree, node_data
+        X_train = self._fit_pipeline(X_num, y_enc)
+        self.tree_ = build_tree(list(range(self.n_classes_)), n_out)
+        for node, idx, labels in node_data(self.tree_, y_enc):
+            node.state = self._make_state(X_train[torch.as_tensor(idx)],
+                                          torch.tensor(labels, dtype=torch.float32))
         return self
 
-    def _build_context_caches(self, X_train: torch.Tensor, y_train: torch.Tensor):
-        """Encode the labelled rows once per ensemble member."""
+    def _make_state(self, X_train: torch.Tensor, y_train: torch.Tensor) -> dict:
+        """Encode the labelled rows once per ensemble member; returns what predicting needs."""
         from firepfn.ensemble import apply_ensemble_member, make_ensemble_configurations
         from firepfn.model.stream_infer import stream_ctx_rows
         dev = self.device_
@@ -196,30 +217,29 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         member_dev = "cpu" if thr > 0 and n_train > thr else dev
         xs = X_train.unsqueeze(1).to(member_dev)                           # (N, 1, H)
         ys = y_train.unsqueeze(1).to(member_dev)                           # (N, 1)
-        self.cache_num_classes_ = len(torch.unique(ys))
-        self.ensemble_configs_ = make_ensemble_configurations(
-            xs.shape[2], self.cache_num_classes_, n_train, self.n_estimators,
+        n_cls = len(torch.unique(ys))
+        configs = make_ensemble_configurations(
+            xs.shape[2], n_cls, n_train, self.n_estimators,
             self.feature_shift, self.row_shift, self.random_state)
         self.model_.to(dev).eval()
         # Members share every shape, so several of them run as one batch of tables; a group's
         # context rows stay within FIREPFN_MEMBER_BATCH_ROWS (FIREPFN_MEMBER_BATCH caps the group size).
-        E = len(self.ensemble_configs_)
+        E = len(configs)
         g = 1 if member_dev == "cpu" else max(1, min(E, _member_batch_rows() // max(n_train, 1)))
         cap = int(os.environ.get("FIREPFN_MEMBER_BATCH", 0))
         if cap > 0:
             g = min(g, cap)
-        self.cache_groups_ = [list(range(i, min(E, i + g))) for i in range(0, E, g)]
+        groups = [list(range(i, min(E, i + g))) for i in range(0, E, g)]
         caches = []
         with torch.inference_mode(), self._autocast():
-            for grp in self.cache_groups_:
-                members = [apply_ensemble_member(xs, ys, self.ensemble_configs_[j], n_train,
-                                                 self.cache_num_classes_) for j in grp]
+            for grp in groups:
+                members = [apply_ensemble_member(xs, ys, configs[j], n_train, n_cls) for j in grp]
                 x_ = torch.cat([m[0] for m in members], dim=1).to(dev)       # (N, g, H)
                 y_ = torch.cat([m[1] for m in members], dim=1).to(dev)       # (N, g)
                 del members
                 caches.append(self.model_.build_context_cache(x_, y_))
                 del x_, y_
-        self.context_caches_ = caches
+        return {"n_cls": n_cls, "configs": configs, "groups": groups, "caches": caches}
 
     # ------------------------------------------------------------------ #
     #  predict
@@ -233,19 +253,30 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             X_test = self.pipeline_.transform(X_num)
-        return self._predict_proba_cached(X_test)
+        if self.tree_ is not None:
+            return self._tree_proba(self.tree_, X_test)
+        return self._predict_state(self.state_, X_test)
 
-    def _predict_proba_cached(self, X_test: np.ndarray) -> np.ndarray:
+    def _tree_proba(self, node, X_test: np.ndarray) -> np.ndarray:
+        """(M, len(node.classes)) probabilities in node.classes order: a leaf's probabilities, or
+        for an internal node its group probabilities times each child's class probabilities."""
+        p = self._predict_state(node.state, X_test)
+        if node.is_leaf:
+            return p
+        return np.concatenate([p[:, i:i + 1] * self._tree_proba(child, X_test)
+                               for i, child in enumerate(node.children)], axis=1)
+
+    def _predict_state(self, state: dict, X_test: np.ndarray) -> np.ndarray:
         dev = self.device_
         xq = torch.tensor(X_test, dtype=torch.float32).unsqueeze(1).to(dev)   # (M, 1, H)
-        n_cls = self.cache_num_classes_
+        n_cls, configs = state["n_cls"], state["configs"]
         cls_idx = torch.arange(n_cls, device=dev)
         total = None
         with torch.inference_mode(), self._autocast():
-            for grp, cache in zip(self.cache_groups_, self.context_caches_):
+            for grp, cache in zip(state["groups"], state["caches"]):
                 xs_, shifts = [], []
                 for j in grp:
-                    class_shift, feature_shift, _ = self.ensemble_configs_[j]
+                    class_shift, feature_shift, _ = configs[j]
                     fs = int(feature_shift)
                     xs_.append(torch.cat([xq[..., fs:], xq[..., :fs]], dim=-1))
                     shifts.append(int(class_shift))
@@ -260,7 +291,7 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
                     out = torch.nn.functional.softmax(out, dim=-1)
                 out = out.sum(dim=1, keepdim=True)                           # (M, 1, n_cls)
                 total = out if total is None else total + out
-        out = total / len(self.ensemble_configs_)
+        out = total / len(configs)
         if self.average_logits:
             out = torch.nn.functional.softmax(out, dim=-1)
         return out.squeeze(1).cpu().numpy()

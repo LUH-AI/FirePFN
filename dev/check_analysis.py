@@ -45,9 +45,10 @@ def check(name, research_name):
     files = [f for f in R.result_files(research_name, RESEARCH / "output", 1) if f.exists()]
     files += sorted((RESEARCH / "output").glob(f"{research_name}_135_final_1est.csv"))
     files += sorted((RESEARCH / "output").glob(f"{research_name}_135_final_1est_shard*.csv"))
-    raw = r_load(files + sorted((RESEARCH / "output").glob(f"{research_name}_135_final_ecoc_1est.csv")))
-    raw["model"] = raw["model"].replace({"HydraPFN_135_final_ecoc": "HydraPFN_135_final"})
-    raw = raw.drop_duplicates(["task_id", "repeat", "fold", "model"], keep="last")  # ECOC rows last
+    raw = r_load(files + sorted((RESEARCH / "output").glob(f"{research_name}_135_final_treestd_1est.csv"))
+                 + sorted((RESEARCH / "output").glob(f"relfinal_{research_name}_135_final_treestd_shard*.csv")))
+    raw["model"] = raw["model"].replace({"HydraPFN_135_final_tree_std": "HydraPFN_135_final"})
+    raw = raw.drop_duplicates(["task_id", "repeat", "fold", "model"], keep="last")  # tree rows last
     raw = raw[raw["model"].isin(BASE + ["HydraPFN_135_final"])]
     raw["model"] = raw["model"].replace({"HydraPFN_135_final": "FIRE-PFN"})
     raw = r_err(raw)
@@ -73,12 +74,19 @@ def check(name, research_name):
     score_agg = ["i_dataset", "task_id", "task_type", "n_samples", "n_features", "n_classes",
                  "model", "accuracy", "roc_auc", "std_accuracy", "std_roc_auc"]
     ok &= cmp(r_a[score_agg], n_a[score_agg], ["task_id", "model"], "per-task aggregates (scores)")
-    per_task = n_imp.groupby(["task_id", "model"])[A.TIME_COLS].mean()
-    med = per_task.groupby("model").median().add_prefix("median_")
-    for c in A.TIME_COLS:
-        d = float((n_b.set_index("model")[f"median_{c}"] - med[f"median_{c}"]).abs().max())
-        print(f"{'median_' + c:34s} bencheval vs direct pandas: max|diff| {d:.2e}")
-        ok &= d < 1e-12
+    # Runtimes: independently from the raw rows (per-1K times of tabarena.ai, common tasks only).
+    raw_rel = pd.concat([pd.read_csv(f) for f in rel_files]).drop_duplicates(
+        ["task_id", "repeat", "fold", "model"], keep="last")
+    raw_rel["tr"] = raw_rel["fit_time"] * 1000 / raw_rel["n_train"]
+    raw_rel["te"] = raw_rel["pred_time"] * 1000 / raw_rel["n_test"]
+    own = n_imp[~n_imp["imputed"]][["task_id", "repeat", "fold", "model"]]
+    common = n_imp.loc[n_imp["time_train_s_per_1K"].notna(), "task_id"].unique()
+    own = own[own["task_id"].isin(common)].merge(raw_rel, on=["task_id", "repeat", "fold", "model"])
+    med = own.groupby(["task_id", "model"])[["tr", "te"]].mean().groupby("model").median()
+    for col, ref in (("median_time_train_s_per_1K", "tr"), ("median_time_infer_s_per_1K", "te")):
+        d = float((n_b.set_index("model")[col] - med[ref]).abs().max())
+        print(f"{col:30s} release vs independent pandas: max|diff| {d:.2e}")
+        ok &= d < 1e-9
     print(n_b.drop(columns=["elo+", "elo-", "improvability+", "improvability-"]).to_string(
         index=False, float_format=lambda v: f"{v:.4g}"))
     print(f"### {name} ANALYSIS EQUIVALENCE", "PASS" if ok else "FAIL")

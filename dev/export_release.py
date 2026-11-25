@@ -38,7 +38,7 @@ def datasets():
     for name, fn in [("breast_cancer", load_breast_cancer), ("wine", load_wine), ("digits", load_digits)]:
         X, y = fn(return_X_y=True)
         out[name] = (X, y)
-    # > 10 classes: ECOC; > 200 features: f_classif selection
+    # > 10 classes: class tree; > 200 features: f_classif selection
     out["synth_15cls_250feat"] = make_classification(n_samples=1500, n_features=250, n_informative=30,
                                                      n_classes=15, n_clusters_per_class=1, random_state=0)
     out["synth_binary_nan"] = make_classification(n_samples=800, n_features=20, random_state=1)

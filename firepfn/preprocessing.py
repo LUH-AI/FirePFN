@@ -24,6 +24,45 @@ FEATURE_SELECTION = ("f_classif", "f_classif_sub", "random", "mutual_info", "ext
                      "extra_trees_fast", "none")
 
 
+# ---------------------------------------------------------------------------------------------- #
+#  Faster, bit-identical numpy
+#  Steps 2-4 touch every cell of the table several times (0.3 s for 50k rows x 170 columns). Two
+#  changes keep every output bit for bit while cutting that by about a quarter
+#  (dev/check_preprocessing.py compares them with the original code):
+#    * the elementwise transforms of steps 2 and 4 run on blocks of about 1 MB, so the chain of
+#      temporaries stays in cache (elementwise results do not depend on the blocking; threads were
+#      tried and made the whole pipeline slower and noisier);
+#    * ConstantFeatureRemover tests min == max per column instead of sorting every column.
+#  The fits stay single-pass numpy: their column sums depend on summation order and on the memory
+#  layout, so they are not blocked.
+# ---------------------------------------------------------------------------------------------- #
+
+_BLOCK_ELEMS = 2 ** 18
+
+
+def _blockwise(X, fn):
+    """float32 array of fn(block, columns) over blocks of X of about _BLOCK_ELEMS cells: row blocks
+    of a C-ordered table, column slabs of a Fortran-ordered one (X[:, mask] returns one), so every
+    block is a contiguous stretch of memory. ``columns`` is the block's column slice, for per-column
+    parameters. fn must be elementwise: the result then does not depend on the blocking."""
+    n, f = X.shape
+    k = -(-X.size // _BLOCK_ELEMS)
+    if k <= 1 or f < 32 or not (X.flags.c_contiguous or X.flags.f_contiguous):   # narrow: no gain
+        return np.asarray(fn(X, slice(None)), dtype=np.float32)
+    out = np.empty(X.shape, dtype=np.float32)
+    if X.flags.f_contiguous and not X.flags.c_contiguous:
+        w = max(1, f // k)
+        for a in range(0, f, w):
+            cols = slice(a, min(f, a + w))
+            out[:, cols] = fn(X[:, cols], cols)
+    else:
+        h = max(1, n // k)
+        for a in range(0, n, h):
+            rows = slice(a, min(n, a + h))
+            out[rows] = fn(X[rows], slice(None))
+    return out
+
+
 def _stratified_rows(n_samples, y, max_rows, random_state):
     from sklearn.model_selection import train_test_split
     try:
@@ -148,8 +187,8 @@ class DataNormalizer(BaseEstimator, TransformerMixin):
         return self
 
     def transform(self, X):
-        X = np.asarray(X, dtype=np.float32)
-        return np.clip((X - self.mean_) / self.std_, -100.0, 100.0)
+        return _blockwise(np.asarray(X, dtype=np.float32), lambda Xb, c: np.clip(
+            (Xb - self.mean_[c]) / self.std_[c], -100.0, 100.0))
 
 
 class ConstantFeatureRemover(BaseEstimator, TransformerMixin):
@@ -157,7 +196,15 @@ class ConstantFeatureRemover(BaseEstimator, TransformerMixin):
 
     def fit(self, X, y=None):
         X = np.asarray(X)
-        self.mask_ = np.array([len(np.unique(X[:, col])) > 1 for col in range(X.shape[1])])
+        if X.dtype.kind != "f":
+            self.mask_ = np.array([len(np.unique(X[:, col])) > 1 for col in range(X.shape[1])])
+            return self
+        # Same as len(np.unique(column)) > 1 per column (NaNs count as one value), without sorting
+        # every column: constant <=> all non-NaN values equal and no NaN next to them.
+        nan = np.isnan(X)
+        has_nan, all_nan = nan.any(axis=0), nan.all(axis=0)
+        distinct = np.where(all_nan, 0, np.where(np.fmax.reduce(X, axis=0) != np.fmin.reduce(X, axis=0), 2, 1))
+        self.mask_ = distinct + has_nan > 1
         return self
 
     def transform(self, X):
@@ -171,8 +218,7 @@ class OutlierClipper(BaseEstimator, TransformerMixin):
     def __init__(self, n_sigma: int = 4):
         self.n_sigma = n_sigma
 
-    def fit(self, X, y=None):
-        X = np.asarray(X, dtype=np.float32)
+    def _bounds(self, X):
         mean1 = np.nanmean(X, axis=0)
         std1 = np.nanstd(X, axis=0)
         cut1 = std1 * self.n_sigma
@@ -183,15 +229,22 @@ class OutlierClipper(BaseEstimator, TransformerMixin):
         masked_sq = np.where(inlier, (X - mean2) ** 2, 0.0).sum(axis=0)
         std2 = np.sqrt(np.where(count > 0, masked_sq / np.maximum(count, 1), std1 ** 2))
         cut2 = std2 * self.n_sigma
-        self.lower_ = mean2 - cut2
-        self.upper_ = mean2 + cut2
+        return mean2 - cut2, mean2 + cut2
+
+    def fit(self, X, y=None):
+        self.lower_, self.upper_ = self._bounds(np.asarray(X, dtype=np.float32))
         return self
 
     def transform(self, X):
-        X = np.asarray(X, dtype=np.float32).copy()
-        X = np.maximum(-np.log1p(np.abs(X)) + self.lower_, X)
-        X = np.minimum(np.log1p(np.abs(X)) + self.upper_, X)
-        return X
+        # The bounds are float64 (a float32 sum divided by an integer count), so the clipping is
+        # computed in float64; the result is rounded to float32 here, exactly as the next step
+        # (FeatureCountScaler) did to the float64 output before.
+        def clip(Xb, c):
+            Z = Xb.copy()
+            Z = np.maximum(-np.log1p(np.abs(Z)) + self.lower_[c], Z)
+            return np.minimum(np.log1p(np.abs(Z)) + self.upper_[c], Z)
+
+        return _blockwise(np.asarray(X, dtype=np.float32), clip)
 
 
 class FeatureCountScaler(BaseEstimator, TransformerMixin):

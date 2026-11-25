@@ -63,6 +63,12 @@ from torch.utils.checkpoint import checkpoint
 _MAX_SDPA_BATCH = 65_535
 
 from firepfn.model.triton_rmsnorm import rms_norm as _rms_norm  # noqa: E402  (F.rms_norm; fused when no grad)
+from firepfn.model.triton_rope import apply_rope as _fused_rope  # noqa: E402  (None if not applicable)
+from firepfn.model.triton_rope import gated_log_scale as _fused_gate, gate_enabled as _gate_on  # noqa: E402
+
+
+def _gate_fusable(q: Tensor) -> bool:
+    return q.is_cuda and not torch.is_grad_enabled() and _gate_on()
 
 
 def _no_wd(p: nn.Parameter) -> nn.Parameter:
@@ -115,11 +121,22 @@ class GatedLogScale(LogScale):
         nn.init.zeros_(self.gate[-1].bias)
 
     def forward(self, q: Tensor, key_len: Union[int, Tensor]) -> Tensor:
-        return super().forward(q, key_len) * (1 + self.gate(q).tanh())
+        g = self.gate(q)
+        if isinstance(key_len, int) and _gate_fusable(q):
+            # one fused pass instead of mul / tanh / add / mul, bit-identical (triton_rope.py)
+            sc = self.head_scale.to(q.dtype).view(-1, 1, 1) * math.log(max(key_len, 1))
+            y = _fused_gate(q, sc, g)
+            if y is not None:
+                return y
+        return super().forward(q, key_len) * (1 + g.tanh())
 
 
 def _apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
-    """split_half RoPE over positions 0..L-1. x: (..., L, d); cos/sin: (>= L, d/2) fp32."""
+    """split_half RoPE over positions 0..L-1. x: (..., L, d); cos/sin: (>= L, d/2) fp32.
+    Without autograd on CUDA: fused Triton kernel, bit-identical (triton_rope.py)."""
+    y = _fused_rope(x, cos, sin)
+    if y is not None:
+        return y
     L = x.shape[-2]
     cos, sin = cos[:L].to(x.dtype), sin[:L].to(x.dtype)
     x1, x2 = x.chunk(2, dim=-1)

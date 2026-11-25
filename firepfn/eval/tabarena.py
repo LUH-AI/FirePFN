@@ -7,8 +7,9 @@ Protocol (as in the paper):
 * every binary / multiclass task of the suite, with TabArena's official splits; all repeats x
   folds, at most 3 repeats for tasks with >= 2500 samples (``--lite``: repeat 0, fold 0 only);
 * each split runs in a fresh process: an untimed warmup fit + predict on random data with the
-  split's exact shape, dtypes and class frequencies (pays for CUDA init, checkpoint loading and
-  shape-specialised kernel autotuning), then the timed ``fit`` and ``predict``;
+  split's exact shape, dtypes, distinct values per column and class frequencies (pays for CUDA
+  init, checkpoint loading and shape-specialised kernel autotuning), then the timed ``fit`` and
+  ``predict``;
 * metrics: accuracy and ROC AUC (binary), plus log loss (multiclass; TabArena's official
   multiclass metric). Multiclass ROC AUC is one-vs-one, macro averaged.
 
@@ -102,16 +103,43 @@ def make_model(model_kwargs: dict):
 
 
 def _synthetic_like(X: pd.DataFrame, n_rows: int, rng) -> pd.DataFrame:
-    """Random table with X's columns, dtypes, categories and per-column missing rate: numeric
-    columns Gaussian with the column's mean / std, other columns drawn from observed values."""
+    """Random table with X's columns, dtypes, categories and per-column missing rate.
+
+    Continuous numeric columns are Gaussian with the column's mean / std; integer and
+    low-cardinality numeric columns and all other columns are drawn from the column's observed
+    values, each distinct value at least once when n_rows allows it. The number of distinct
+    values decides what the preprocessing keeps (constant columns are dropped, high-cardinality
+    categoricals are target-encoded, ...), i.e. the tensor shapes of the timed run; a warmup on
+    other shapes would leave shape-dependent first-call costs in the timed fit.
+    """
+    def _draw(observed, missing):
+        """n_rows values from `observed` (in random order), every distinct value at least once
+        among the non-missing rows if there are enough of them."""
+        vals = rng.choice(observed.to_numpy(), n_rows)
+        uniq = pd.unique(observed.to_numpy())
+        slots = np.flatnonzero(~missing)
+        if len(uniq) <= len(slots):
+            vals[rng.choice(slots, len(uniq), replace=False)] = uniq
+        return vals
+
     cols = {}
     for c in X.columns:
         s = X[c]
         observed = s.dropna()
         missing = rng.random(n_rows) < s.isna().mean()
+        if s.isna().any() and not missing.any() and n_rows > 1:
+            missing[rng.integers(n_rows)] = True   # keep "has missing values" (e.g. constant + NaN)
+        need = min(observed.nunique(), n_rows - int(s.isna().any()))
+        if (~missing).sum() < need:                # mostly-missing columns: room for every value
+            missing[rng.choice(np.flatnonzero(missing), need - int((~missing).sum()),
+                               replace=False)] = False
+        numeric = pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s)
         if len(observed) == 0:
             cols[c] = pd.Series([s.iloc[0]] * n_rows, dtype=s.dtype)
-        elif pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+        elif numeric and (pd.api.types.is_integer_dtype(s) or observed.nunique() <= 32):
+            vals = pd.Series(_draw(observed, missing), dtype=s.dtype)
+            cols[c] = vals.mask(missing) if missing.any() else vals
+        elif numeric:
             sd = float(observed.std()) if len(observed) > 1 else 1.0
             vals = rng.normal(float(observed.mean()), sd if sd > 0 else 1.0, n_rows)
             if pd.api.types.is_integer_dtype(s):          # stay castable (e.g. unsigned dtypes)
@@ -119,7 +147,7 @@ def _synthetic_like(X: pd.DataFrame, n_rows: int, rng) -> pd.DataFrame:
             vals[missing] = np.nan
             cols[c] = pd.Series(vals).astype(s.dtype)
         else:                                             # categorical, string, bool, datetime
-            vals = pd.Series(rng.choice(observed.to_numpy(), n_rows), dtype=s.dtype)
+            vals = pd.Series(_draw(observed, missing), dtype=s.dtype)
             cols[c] = vals.mask(missing) if missing.any() else vals
     return pd.DataFrame(cols, columns=X.columns)
 
@@ -322,7 +350,7 @@ def main(argv=None):
     run.add_argument("--output", required=True, type=Path, help="result CSV")
     run.add_argument("--name", default="FIRE-PFN", help="model name in the CSV")
     run.add_argument("--model-path", default=None, help="checkpoint (default: released weights)")
-    run.add_argument("--n-estimators", type=int, default=1)
+    run.add_argument("--n-estimators", type=int, default=2)
     run.add_argument("--set", action="append", default=[], metavar="KEY=JSON",
                      help="further FIREPFNClassifier arguments, e.g. --set max_features=100")
     run.add_argument("--lite", action="store_true", help="TabArena-Lite: repeat 0, fold 0 only")

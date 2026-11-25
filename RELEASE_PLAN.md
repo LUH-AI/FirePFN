@@ -29,7 +29,8 @@ of 2026-11-22). This repo starts with a fresh history; nothing in the old histor
   `d_state 64`, `expand 2`, `rope_fraction 0`; RowLinearAttentionBranch; GatedDeltaNetBranch).
   `nlayers=10` is ignored (depth = len(layer_pattern)).
 * Decoder: single CrossAttention with length-aware temperature (`cross_attn_len_temp`), 10 classes,
-  more classes via `many_class.ClassDecomposition` (ECOC and one-vs-rest; ECOC is the default).
+  more classes via a balanced class tree (`class_tree`, the default since 2026-11-24; one model state per
+  node, fitted on the rows of its classes) or `many_class.ClassDecomposition` (ECOC, one-vs-rest).
 * Prior: **TabICLv2 graph_scm only** (`prior_tabicl_prob = 1.0`). The TabPFN prior_bag is
   configured but never sampled; the Kumo prior (125 line) is not used.
 * 124: from scratch, bptt 2048, 200..1025 context rows, <= 200 features, 1000 epochs,

@@ -7,7 +7,7 @@ Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes t
 bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks in the pattern
 `ssm, ssm, attn, ssm, deltanet, attn`. Query rows then read the context through a cross-attention
 with a length-aware temperature, and a decoder predicts up to 10 classes; more classes are handled
-by error-correcting output codes (ECOC). The model was trained only on synthetic tables from the TabICLv2
+by a balanced class tree with at most 10 classes per node. The model was trained only on synthetic tables from the TabICLv2
 `graph_scm` prior. Its cost is linear in the number of context rows, and it handles millions of
 rows on one GPU.
 
@@ -31,11 +31,14 @@ clf.fit(X_train, y_train)
 proba = clf.predict_proba(X_test)
 ```
 
-Defaults (the protocol of the shipped `results/`): at most 200 features (ANOVA F-score
+Defaults (the protocol of the shipped `results/`, except the ensemble size: see
+[Evaluation](#evaluation)): at most 200 features (ANOVA F-score
 selection, scored on at most 20k stratified training rows: `feature_selection="f_classif_sub"`),
 at most 100,000 context rows (a stratified random subset of larger training sets:
-`max_context_rows=100_000`; `None` uses every row), one ensemble member, softmax temperature 1.0,
-bf16. See `FIREPFNClassifier`'s docstring for the options (ensembling, many-class strategies).
+`max_context_rows=100_000`; `None` uses every row), two ensemble members, softmax temperature 1.0,
+bf16. More than 10 classes: `many_class_strategy="tree"` (default; a balanced class tree, fast), `"ecoc"`
+(error-correcting output codes: slightly more accurate, about 3x slower) or `"ovr"`. See `FIREPFNClassifier`'s
+docstring for the options (ensembling, many-class strategies).
 
 `FIREPFNClassifier` takes numeric arrays (NaN allowed). For pandas DataFrames with categorical or
 string columns, wrap it:
@@ -48,11 +51,12 @@ clf.fit(X_train_df, y_train)
 proba = clf.predict_proba(X_test_df)
 ```
 
-Categorical columns with more than 500 distinct training values are replaced by their
-out-of-fold target encoding, except date/time-like columns and entity-ID-like columns (levels
+On binary tasks, categorical columns with more than 500 distinct training values are replaced by
+their out-of-fold target encoding, except date/time-like columns and entity-ID-like columns (levels
 repeat and the label is almost constant within a level; under grouped splits their target
 encoding would leak the label). `target_encode_min_levels=None` turns target encoding off,
-`skip_id_like=False` the ID guard. All other non-numeric columns are ordinal-encoded.
+`skip_id_like=False` the ID guard, `target_encode_binary_only=False` applies it to multiclass
+tasks too (one column per class). All other non-numeric columns are ordinal-encoded.
 
 ## Training
 
@@ -113,9 +117,14 @@ Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 | `results/ramanbench/` | RamanBench | 21 | 3 folds |
 | `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 16M rows) | -- | -- |
 
-The FirePFN rows are the released checkpoint with the default settings above. The runtime rows
-were measured without the context cap with the same architecture and settings at an earlier
-epoch of the same training run (timing does not depend on the weights).
+All raw results were obtained with single estimators only, for FirePFN and the baselines alike:
+FirePFN with `n_estimators=1` (one ensemble member, not the default of two), every
+foundation-model baseline (TabPFN, TabICL, TabDPT, Inpriora, Seldon, LightPFN, Kumo) with one
+ensemble member instead of its package default, and CatBoost, XGBoost and RandomForest as one
+fitted model each (no bagging or ensembling on top). The FirePFN rows are
+otherwise the released checkpoint with the default settings above. The runtime rows were measured
+with `n_estimators=1`, without the context cap, with the same architecture and settings at an
+earlier epoch of the same training run (timing does not depend on the weights).
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with
 RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The leaderboard
