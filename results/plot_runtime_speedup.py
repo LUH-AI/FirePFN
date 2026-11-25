@@ -27,9 +27,9 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 try:  # python -m results.<script> (from the repo root)
-    from .plot_pareto import HERE, OURS, OURS_NAME, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
+    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
 except ImportError:  # python <script>.py
-    from plot_pareto import HERE, OURS, OURS_NAME, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
+    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
 
 OUT = HERE / "figures" / "scaling"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -153,7 +153,8 @@ def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None):
     ax.minorticks_off()
     ax.set_xticks([t for t in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7] if lo / 1.5 <= t <= hi * 1.5])
     ax.set_xlabel("Number of training rows", color=INK, fontweight="bold")
-    ax.set_ylabel(ylabel, color=INK, fontweight="bold")
+    text, kw = sc(ylabel, bold=True, color=INK)
+    ax.set_ylabel(text, **kw)
     for s in ax.spines.values():
         s.set_visible(True)
         s.set_color(INK)
@@ -172,9 +173,9 @@ def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None):
         if st in shown:
             handles.append(plt.Line2D([], [], **style, color="white", label=lab,
                                       alpha=ALPHA["marker"]))
-    ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=4 if len(handles) > 6 else 3,
+    sc_legend(ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=4 if len(handles) > 6 else 3,
               frameon=False, handletextpad=0.4, columnspacing=0.9, handlelength=1.6,
-              borderaxespad=0)
+              borderaxespad=0))
     fig.tight_layout()
     save_fig(fig, OUT / filename)
     plt.close(fig)
@@ -185,12 +186,14 @@ def plot_speedup(t, caps, suffix="", failed=None):
     fig, ax = plt.subplots(figsize=(5.5, 5.0))
     ours_c = MODEL_COLORS["OURS"]
     ax.axhline(1, color=ours_c, lw=1.4, ls="--", zorder=2)
-    ax.annotate(f"{OURS_NAME} as fast", (0.015, 1), xycoords=ax.get_yaxis_transform(),
-                xytext=(0, -5), textcoords="offset points",
-                ha="left", va="top", color=ours_c, fontsize=11, fontweight="bold")
-    note = dict(transform=ax.transAxes, ha="left", color=MUTED, fontsize=11, style="italic")
-    ax.text(0.015, 0.985, f"↑ {OURS_NAME} faster", va="top", **note)
-    ax.text(0.015, 0.015, f"↓ {OURS_NAME} slower", va="bottom", **note)
+    text, kw = sc(f"{OURS_NAME} as fast", bold=True, color=ours_c, fontsize=11)
+    ax.annotate(text, (0.015, 1), xycoords=ax.get_yaxis_transform(),
+                xytext=(0, -5), textcoords="offset points", ha="left", va="top", **kw)
+    note = dict(transform=ax.transAxes, ha="left", color=MUTED, fontsize=11)
+    for y, va, s in [(0.985, "top", f"↑ {OURS_NAME} faster"),
+                     (0.015, "bottom", f"↓ {OURS_NAME} slower")]:
+        text, kw = sc(s, italic=True, va=va, **note)
+        ax.text(0.015, y, text, **kw)
     draw_lines(ax, sp, MODELS, failed)
     finish(fig, ax, sp, MODELS, f"Speedup of {OURS_NAME} (end-to-end)",
            [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200], lambda v: f"{v:g}×",

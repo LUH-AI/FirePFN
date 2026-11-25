@@ -15,10 +15,10 @@ import matplotlib.pyplot as plt
 from scipy.stats import friedmanchisquare, studentized_range
 
 try:  # python -m results.<script> (from the repo root)
-    from .plot_pareto import (HERE, OURS_NAME, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
+    from .plot_pareto import (HERE, OURS_NAME, sc, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
                              HOLLOW, evaluate, load_benchmark, model_color, save_fig)
 except ImportError:  # python <script>.py
-    from plot_pareto import (HERE, OURS_NAME, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
+    from plot_pareto import (HERE, OURS_NAME, sc, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
                             HOLLOW, evaluate, load_benchmark, model_color, save_fig)
 
 OUT = HERE / "figures" / "cd"
@@ -99,9 +99,9 @@ def draw_cd(ax, avg, cd, names, title=None):
                 markeredgecolor=c if hollow else "white", markeredgewidth=1.4 if hollow else 0.6,
                 zorder=6 if ours else 4, ls="")
         label = f"{names[m]}  ({r:.2f})" if left else f"({r:.2f})  {names[m]}"
-        ax.text(xe - 0.08 if left else xe + 0.08, y, label, ha="right" if left else "left",
-                va="center", color=INK, fontsize=12 if ours else 11,
-                fontweight="bold" if ours else "normal")
+        text, kw = sc(label, bold=ours, fontsize=12 if ours else 11)
+        ax.text(xe - 0.08 if left else xe + 0.08, y, text, ha="right" if left else "left",
+                va="center", color=INK, **kw)
 
     # cliques: thick bars just below the axis, staggered
     for b, (i, j) in enumerate(bars):

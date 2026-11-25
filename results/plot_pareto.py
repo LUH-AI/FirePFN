@@ -101,6 +101,8 @@ plt.rcParams.update({
     "mathtext.fontset": "stix",  # Times-like, matches LaTeX papers
     "font.size": 12, "axes.labelsize": 14, "axes.titlesize": 14,
     "xtick.labelsize": 12, "ytick.labelsize": 12, "legend.fontsize": 12,
+    # Only for text drawn with usetex=True (our label in small caps), Times-like.
+    "text.latex.preamble": r"\usepackage[T1]{fontenc}\usepackage{newtxtext}",
 })
 
 
@@ -207,6 +209,39 @@ def label(r):
     return name
 
 
+def ours_tex(text, bold=False, italic=False):
+    """`text` as LaTeX (for usetex=True) with our method's name in small caps."""
+    t = text.replace("%", r"\%").replace("&", r"\&")
+    t = t.replace("↑", r"$\uparrow$").replace("↓", r"$\downarrow$").replace("×", r"$\times$")
+    t = t.replace(OURS_NAME, r"\textsc{%s}" % OURS_NAME).replace("  ", "~~")  # keep wide gaps
+    if italic:
+        t = r"\textit{%s}" % t
+    return r"\textbf{%s}" % t if bold else t
+
+
+def sc(text, bold=False, italic=False, **kw):
+    """(text, kwargs) for ax.text / annotate / set_ylabel: through LaTeX with our name in
+    small caps if the text contains it, else plain matplotlib text."""
+    if OURS_NAME in text:
+        return ours_tex(text, bold, italic), {**kw, "usetex": True}
+    return text, {**kw, "fontweight": "bold" if bold else "normal",
+                  "style": "italic" if italic else "normal"}
+
+
+def sc_legend(leg):
+    """Our method's name in small caps in a legend."""
+    for t in leg.get_texts():
+        if OURS_NAME in t.get_text():
+            t.set_text(ours_tex(t.get_text()))
+            t.set_usetex(True)
+    return leg
+
+
+def label_style(r, ours):
+    """Label text and text kwargs; our method's name in bold small caps (LaTeX)."""
+    return sc(label(r), bold=ours, fontsize=13 if ours else 11)
+
+
 # (dx, dy) in points, ha, va; NEAR without, FAR with a thin leader line
 NEAR = [(6, 2, "left", "bottom"), (6, -2, "left", "top"), (-6, 2, "right", "bottom"),
         (-6, -2, "right", "top"), (0, 7, "center", "bottom"), (0, -7, "center", "top"),
@@ -245,8 +280,8 @@ def place_labels(fig, ax, res, blocked):
     is_ours = (res.group == "ours").values
     sizes = []
     for i, (_, r) in enumerate(res.iterrows()):
-        t = ax.text(0, 0, label(r), fontweight="bold" if is_ours[i] else "normal",
-                    fontsize=13 if is_ours[i] else 11)
+        text, kw = label_style(r, is_ours[i])
+        t = ax.text(0, 0, text, **kw)
         bb = t.get_window_extent(rend)
         sizes.append((bb.width, bb.height))
         t.remove()
@@ -299,11 +334,10 @@ def place_labels(fig, ax, res, blocked):
 
     for i, (_, r) in enumerate(res.iterrows()):
         dx, dy, ha, va, leader = CANDIDATES[choice[i]]
-        ax.annotate(label(r), (r.time_s, r.improvability_pct),
+        text, kw = label_style(r, is_ours[i])
+        ax.annotate(text, (r.time_s, r.improvability_pct),
                     xytext=(dx * scale[i], dy), textcoords="offset points",
-                    ha=ha, va=va, color=INK, zorder=5,
-                    fontweight="bold" if is_ours[i] else "normal",
-                    fontsize=13 if is_ours[i] else 11,
+                    ha=ha, va=va, color=INK, zorder=5, **kw,
                     arrowprops=dict(arrowstyle="-", color=MUTED, lw=0.6, shrinkA=0,
                                     shrinkB=rad[i] / k + 1) if leader else None)
 

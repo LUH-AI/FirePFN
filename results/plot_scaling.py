@@ -14,9 +14,9 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 try:  # python -m results.<script> (from the repo root)
-    from .plot_pareto import HERE, OURS, OURS_NAME, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
+    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
 except ImportError:  # python <script>.py
-    from plot_pareto import HERE, OURS, OURS_NAME, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
+    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
 
 OUT = HERE / "figures" / "scaling"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -109,9 +109,8 @@ def place_end_labels(fig, ax, label_at, lines, gap_pt=5):
     k = fig.dpi / 72
     for m, (lx_end, ly_end) in label_at.items():
         name, ours, above = MODELS[m][0], m == OURS, m != OURS
-        style = dict(color=INK, zorder=6, fontsize=13 if ours else 12,
-                     fontweight="bold" if ours else "normal",
-                     bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
+        name, style = sc(name, bold=ours, color=INK, zorder=6, fontsize=13 if ours else 12,
+                         bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="none", alpha=0.85))
         probe = ax.text(0, 0, name, **style)
         w = probe.get_window_extent(rend).width
         probe.remove()
@@ -191,9 +190,9 @@ def plot_time(per_ds, col, ylabel, filename, speedup_arrow=False,
     handles = [plt.Line2D([], [], color=c, marker=mk, ms=9 if mk == "*" else 7, lw=2.2,
                           markeredgecolor="white", markeredgewidth=0.4, label=legend_name(m))
                for m, (n, c, mk, _) in MODELS.items()]
-    leg = ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.17),
+    leg = sc_legend(ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.17),
                     ncol=len(handles), frameon=False, handletextpad=0.4, columnspacing=1.6,
-                    borderaxespad=0)
+                    borderaxespad=0))
     fig.tight_layout()
     fig.canvas.draw()
     place_end_labels(fig, ax, label_at, lines)
@@ -229,7 +228,8 @@ def plot_speedup(per_ds):
     ax.minorticks_off()
     ax.set_xlim(size.min() / 1.6, size.max() * 1.6)
     ax.set_xlabel("Number of training samples", color=INK, fontweight="bold")
-    ax.set_ylabel(f"Speedup of {OURS_NAME} over {ref_name}", color=INK, fontweight="bold")
+    text, kw = sc(f"Speedup of {OURS_NAME} over {ref_name}", bold=True, color=INK)
+    ax.set_ylabel(text, **kw)
     for s in ax.spines.values():
         s.set_visible(True)
         s.set_color(INK)
