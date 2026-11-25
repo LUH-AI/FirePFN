@@ -193,6 +193,9 @@ def improvability_leaderboard(df, reference="RandomForest", bootstrap_seed=0) ->
     d = df.rename(columns={"model": "method", "task_id": "task", "error": "metric_error"})
     d = d.assign(seed=d["repeat"].astype(str) + "_" + d["fold"].astype(str))
     d = d[["method", "task", "seed", "metric_error"]]
+    # Runtimes are aggregated below with pandas, not by bencheval: they are NaN on imputed splits
+    # and outside the common tasks, and bencheval rejects NaN in aggregation columns. Same
+    # aggregate as bencheval's (mean over splits per task, then mean / median over tasks).
     bench = TabArena(method_col="method", task_col="task", error_col="metric_error",
                      columns_to_agg_extra=[], seed_column="seed")
     np.random.seed(bootstrap_seed)   # the bootstrap intervals
@@ -202,6 +205,10 @@ def improvability_leaderboard(df, reference="RandomForest", bootstrap_seed=0) ->
     keep = ["elo", "elo+", "elo-", "rank", "winrate", "improvability", "improvability+",
             "improvability-"]
     board = lb[[c for c in keep if c in lb.columns]].copy()
+    if time_cols:
+        task_times = df.groupby(["task_id", "model"])[time_cols].mean()
+        board = board.join(task_times.groupby("model").mean()).join(
+            task_times.groupby("model").median().add_prefix("median_"))
     for c in ("improvability", "improvability+", "improvability-"):
         board[c] *= 100
     board = board.rename(columns={"rank": "mean_rank"})

@@ -1,20 +1,21 @@
-"""TabArena-style Pareto fronts: improvability (%) vs. fit+predict time.
+"""TabArena-style Pareto fronts: improvability (%) vs. end-to-end (train + predict) time.
 
-Protocol
+All numbers come from the release analysis (firepfn.eval.analysis), i.e. from
+TabArena's own leaderboard code (bencheval), restricted to the models plotted:
 - Data: <benchmark>/baselines.csv + <benchmark>/fire-pfn.csv, concatenated.
-- Metric per task: binary -> 1 - ROC AUC; multiclass -> log loss
-  (override per benchmark via MULTICLASS_METRIC, e.g. "accuracy").
-- Missing runs (no row, or the metric is missing) are imputed per split with
-  the default model (RandomForest): both error and time. Imputed methods are
-  marked with * and the number of imputed datasets.
-- Per dataset: error and time are averaged over all splits (repeat x fold).
-- Improvability on a dataset = (err - err_best) / err, err_best = best method
-  in the plot. Reported as the mean over datasets, in %.
-- Time = training (fit) time per 1K samples, median over datasets
-  (set TIME_COLS = ["fit_time", "pred_time"] for train + inference).
+- Error per split: binary -> 1 - ROC AUC; multiclass -> log loss.
+- A model without a valid ROC AUC / error on a split gets the reference model's
+  (RandomForest's) scores there; such models are marked with * and the number of
+  affected datasets.
+- Improvability (bencheval): per dataset 1 - err_best / err (mean error over
+  splits, err_best = best plotted model), mean over datasets, in %.
+- Time: end-to-end (fit + predict) time, median over the datasets every plotted
+  model ran itself (per dataset: mean over splits). Two views (TIME_MODES), one
+  set of figures each: per 1K training rows (no suffix) and per dataset in
+  seconds ("_per_dataset").
 
-Outputs (figures/pareto/): pareto_<benchmark>.{pdf,png}, pareto_combined.{pdf,png},
-pareto_summary.csv
+Outputs (figures/pareto/): pareto_<benchmark><suffix>.{pdf,png},
+pareto_combined<suffix>.{pdf,png}, pareto_summary.csv
 """
 from pathlib import Path
 
@@ -23,6 +24,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+from firepfn.eval import analysis as A  # release analysis (TabArena's bencheval leaderboard)
 
 HERE = Path(__file__).parent
 OUT = HERE / "figures" / "pareto"
@@ -34,12 +37,16 @@ OURS = "FIRE-PFN"
 OURS_NAME = "FirePFN"
 # Per-benchmark stand-in for OURS (shown as "(stand-in)"), if a run is missing.
 OURS_OVERRIDE = {}
-MULTICLASS_METRIC = {}  # default: log_loss
 # Result files per benchmark folder (<HERE>/<benchmark>/<file>), concatenated.
 RESULT_FILES = ["baselines.csv", "fire-pfn.csv"]
-DEFAULT_MODEL = "RandomForest"
-TIME_COLS = ["fit_time"]  # train time only
-TIME_LABEL = "Median train time per 1K samples (s)"
+DEFAULT_MODEL = "RandomForest"  # reference model that fills missing splits
+# Runtime views, one set of figures each: summary column, x-axis label, file suffix.
+TIME_MODES = {
+    "per_1k":      ("median_time_per_1k_s",
+                    "Median end-to-end time per 1K training rows (s)", ""),
+    "per_dataset": ("median_time_per_dataset_s",
+                    "Median end-to-end time per dataset (s)", "_per_dataset"),
+}
 SHOW_OPTIMUM = False  # TabArena-style "Optimum" arrow
 BASELINES = ["CatBoost", "XGBoost", "RandomForest", "LightPFN1_5", "LightPFN",
              "TabDPT1_3", "TabICLv1", "TabICLv2", "TabPFNv2_5", "TabPFN3_5_Fast",
@@ -109,60 +116,69 @@ def save_fig(fig, path):
 
 
 # ------------------------------------------------------------- evaluation ---
-def load_results(benchmark):
-    """All runs of one benchmark: the RESULT_FILES in HERE/<benchmark>/, concatenated."""
+def result_files(benchmark):
     folder = HERE / benchmark
     files = [folder / f for f in RESULT_FILES if (folder / f).exists()]
     if not files:
         raise FileNotFoundError(f"no result files {RESULT_FILES} in {folder}")
-    return pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+    return files
 
 
-def error_column(df, benchmark):
-    mc_metric = MULTICLASS_METRIC.get(benchmark, "log_loss")
-    err = np.where(df.task_type == "binary", 1 - df.roc_auc,
-                   df.log_loss if mc_metric == "log_loss" else 1 - df.accuracy)
-    return pd.Series(err, index=df.index)
+def load_results(benchmark):
+    """Raw runs of one benchmark (fit_time / pred_time in s), RESULT_FILES concatenated."""
+    return pd.concat([pd.read_csv(f) for f in result_files(benchmark)], ignore_index=True)
 
 
-def evaluate(df, benchmark):
+def load_benchmark(benchmark):
+    """Runs of one benchmark as loaded by the release analysis (per-1K times of tabarena.ai)."""
+    return A.load_results(result_files(benchmark))
+
+
+def median_times(imp):
+    """End-to-end (fit + predict) time per 1K training rows and per dataset (median over
+    datasets of the mean over splits), from the per-1K times of the release analysis and on
+    the same rows (NaN on imputed splits and outside the common datasets).
+    Returns {summary column: per-model series}."""
+    def rows(col):  # as in A.load_results: all rows of the task if n_train / n_test are missing
+        ok = {"n_train", "n_test"} <= set(imp) and imp[["n_train", "n_test"]].notna().all().all()
+        return imp[col] if ok else imp["n_samples"]
+    n_train, n_test = rows("n_train"), rows("n_test")
+    fit = imp["time_train_s_per_1K"] * n_train / 1000  # back to seconds per split
+    pred = imp["time_infer_s_per_1K"] * n_test / 1000
+    per_split = {
+        "median_time_per_1k_s": (fit + pred) * 1000 / n_train,
+        "median_time_per_dataset_s": fit + pred,
+    }
+    return {k: v.groupby([imp["task_id"], imp["model"]]).mean().groupby(level="model").median()
+            for k, v in per_split.items()}
+
+
+def evaluate(df, benchmark, verbose=False):
+    """Leaderboard of the plotted models on `df` (from load_benchmark) via
+    firepfn.eval.analysis / bencheval: one row per model."""
     ours = OURS_OVERRIDE.get(benchmark, OURS)
     present = set(df.model)
     models = [m for m in [ours] + BASELINES if m in present]
     models = [m for m in models if not any(old == m and new in present
                                            for new, old in SUPERSEDES.items())]
-    df = df[df.model.isin(models)].copy()
-    df["err"] = error_column(df, benchmark)
-    df["time"] = df[TIME_COLS].sum(axis=1, min_count=len(TIME_COLS))
-    df.loc[df.err.isna(), "time"] = np.nan  # failed run -> impute both
-
-    keys = ["task_id", "repeat", "fold"]
-    grid = df[keys + ["n_samples"]].drop_duplicates(keys)  # all splits run
-    idx = pd.MultiIndex.from_frame(grid[keys])
-    wide_err = df.pivot_table(index=keys, columns="model", values="err").reindex(idx)
-    wide_time = df.pivot_table(index=keys, columns="model", values="time").reindex(idx)
-
-    imputed = {}
-    for m in models:
-        miss = wide_err[m].isna()
-        imputed[m] = int(miss.groupby(level="task_id").any().sum())
-        wide_err.loc[miss, m] = wide_err.loc[miss, DEFAULT_MODEL]
-        wide_time.loc[miss, m] = wide_time.loc[miss, DEFAULT_MODEL]
-    assert not wide_err.isna().any().any(), "default model missing on some split"
-
-    err_ds = wide_err.groupby(level="task_id").mean()
-    n_samples = grid.groupby("task_id").n_samples.first()
-    time_ds = wide_time.groupby(level="task_id").mean().div(n_samples / 1000, axis=0)
-
-    best = err_ds.min(axis=1)
-    impr = err_ds.sub(best, axis=0).div(err_ds.where(err_ds > 0), axis=0).fillna(0)
+    df = A.add_error_column(df[df.model.isin(models)])
+    imp, report = A.impute_missing_splits(df, DEFAULT_MODEL, A.METRIC, verbose=verbose)
+    imp, common = A.restrict_runtime_to_common_tasks(imp, verbose=verbose)
+    board = A.improvability_leaderboard(imp, DEFAULT_MODEL).set_index("model")
+    report = report.set_index("model")
 
     res = pd.DataFrame({
-        "improvability_pct": impr.mean() * 100,
-        "median_time_per_1k_s": time_ds.median(),
-        "imputed_datasets": pd.Series(imputed),
+        "improvability_pct": board["improvability"],
+        **median_times(imp),
+        "imputed_datasets": report["tasks_affected"],
+        "imputed_splits": report["imputed_splits"],
+        "elo": board["elo"],
+        "mean_rank": board["mean_rank"],
+        "winrate": board["winrate"],
     })
-    res["n_datasets"] = len(err_ds)
+    res["n_datasets"] = imp.task_id.nunique()
+    res["n_datasets_time"] = len(common)
+    err_ds = imp.groupby(["task_id", "model"]).error.mean().unstack()
     res["group"] = ["ours" if m == ours else "trees" if m in TREES else "foundation"
                     for m in res.index]
     res["stand_in"] = (res.group == "ours") & (res.index != OURS)
@@ -174,7 +190,7 @@ def evaluate(df, benchmark):
 
 
 def pareto(res):
-    pts = res.sort_values(["median_time_per_1k_s", "improvability_pct"])
+    pts = res.sort_values(["time_s", "improvability_pct"])
     front, best = [], np.inf
     for m, r in pts.iterrows():
         if r.improvability_pct < best:
@@ -224,7 +240,7 @@ def place_labels(fig, ax, res, blocked):
     fig.canvas.draw()
     rend = fig.canvas.get_renderer()
     k = fig.dpi / 72  # points -> pixels
-    pts = ax.transData.transform(res[["median_time_per_1k_s", "improvability_pct"]].values)
+    pts = ax.transData.transform(res[["time_s", "improvability_pct"]].values)
     axb = ax.get_window_extent(rend)
     is_ours = (res.group == "ours").values
     sizes = []
@@ -283,7 +299,7 @@ def place_labels(fig, ax, res, blocked):
 
     for i, (_, r) in enumerate(res.iterrows()):
         dx, dy, ha, va, leader = CANDIDATES[choice[i]]
-        ax.annotate(label(r), (r.median_time_per_1k_s, r.improvability_pct),
+        ax.annotate(label(r), (r.time_s, r.improvability_pct),
                     xytext=(dx * scale[i], dy), textcoords="offset points",
                     ha=ha, va=va, color=INK, zorder=5,
                     fontweight="bold" if is_ours[i] else "normal",
@@ -317,8 +333,8 @@ COMBINED = ["talent", "beyondarena", "ramanbench"]  # supporting benchmarks, one
 def draw_panel(ax, res):
     """Everything inside one axes except the point labels (those need the final layout)."""
     # Pareto front: vertical from the top at the fastest model, then steps.
-    front = pareto(res).sort_values("median_time_per_1k_s")
-    x, y = front.median_time_per_1k_s.values, front.improvability_pct.values
+    front = pareto(res).sort_values("time_s")
+    x, y = front.time_s.values, front.improvability_pct.values
     ax.plot(np.r_[x[0], np.repeat(x, 2)[1:], 1e6], np.r_[1e6, np.repeat(y, 2)[:-1], y[-1]],
             color=MUTED, lw=1.0, ls="--", zorder=1)
 
@@ -326,13 +342,13 @@ def draw_panel(ax, res):
         _, _, marker, size = GROUPS[r.group]
         c = model_color(m) if r.group != "ours" else MODEL_COLORS["OURS"]
         hollow = m in HOLLOW
-        ax.scatter(r.median_time_per_1k_s, r.improvability_pct, s=size * (0.8 if hollow else 1),
+        ax.scatter(r.time_s, r.improvability_pct, s=size * (0.8 if hollow else 1),
                    marker=marker, facecolor="white" if hollow else c,
                    edgecolor=c if hollow else "white", linewidths=1.6 if hollow else 0.8,
                    zorder=4 if r.group == "ours" else 3)
 
     ax.set_xscale("log")
-    xmin, xmax = res.median_time_per_1k_s.min(), res.median_time_per_1k_s.max()
+    xmin, xmax = res.time_s.min(), res.time_s.max()
     ax.set_xlim(xmin / 3, xmax * 4)
     # y-range fitted to the data (not forced to 0), lower bound on a multiple of 5
     ymin, ymax = res.improvability_pct.min(), res.improvability_pct.max()
@@ -346,11 +362,11 @@ def draw_panel(ax, res):
     ax.grid(True, color=GRID, lw=0.5, zorder=0)
 
 
-def plot(res, path, title=None):
+def plot(res, path, title=None, xlabel=TIME_MODES["per_1k"][1]):
     """Single benchmark figure (TabArena = headline figure, half page)."""
     fig, ax = plt.subplots(figsize=(5.5, 5.0))
     draw_panel(ax, res)
-    ax.set_xlabel(TIME_LABEL, color=INK, fontweight="bold")
+    ax.set_xlabel(xlabel, color=INK, fontweight="bold")
     ax.set_ylabel("Improvability (%)", color=INK, fontweight="bold")
     if title:
         ax.set_title(title, color=INK, fontweight="bold", fontsize=15, pad=8)
@@ -361,7 +377,7 @@ def plot(res, path, title=None):
     plt.close(fig)
 
 
-def plot_combined(results, path):
+def plot_combined(results, path, xlabel=TIME_MODES["per_1k"][1]):
     """Supporting benchmarks side by side (spans both columns). Each panel has
     its own y-range; the x-label is shared."""
     fig, axes = plt.subplots(1, len(results), figsize=(3.75 * len(results), 4.4))
@@ -371,7 +387,7 @@ def plot_combined(results, path):
                      fontsize=15, pad=8)
     axes[0].set_ylabel("Improvability (%)", color=INK, fontweight="bold")
     mid = axes[len(axes) // 2]
-    mid.set_xlabel(TIME_LABEL, color=INK, fontweight="bold")
+    mid.set_xlabel(xlabel, color=INK, fontweight="bold")
     fig.tight_layout(w_pad=1.0)
     for ax, res in zip(axes, results.values()):
         blocked = [draw_optimum(fig, ax)] if SHOW_OPTIMUM else []
@@ -383,25 +399,27 @@ def plot_combined(results, path):
 def main():
     tables, combined = [], {}
     for bench in ["tabarena", "talent", "beyondarena", "ramanbench"]:
-        df = load_results(bench)
-        res = evaluate(df, bench)
-        plot(res, OUT / f"pareto_{bench}.pdf", BENCH_NAMES.get(bench, bench))
-        tables.append(res.assign(benchmark=bench, subset="all"))
-        if bench in COMBINED:
-            combined[bench] = res
+        df = load_benchmark(bench)
+        figs = [(evaluate(df, bench), f"pareto_{bench}", BENCH_NAMES.get(bench, bench), "all")]
         if bench == "beyondarena":
-            for regime, sub in df.groupby("split_regime"):
-                r = evaluate(sub, bench)
-                plot(r, OUT / f"pareto_beyondarena_{regime}.pdf",
-                     f"{BENCH_NAMES[bench]} ({regime} split)")
-                tables.append(r.assign(benchmark=bench, subset=regime))
-    plot_combined(combined, OUT / "pareto_combined.pdf")
+            figs += [(evaluate(sub, bench), f"pareto_beyondarena_{regime}",
+                      f"{BENCH_NAMES[bench]} ({regime} split)", regime)
+                     for regime, sub in df.groupby("split_regime")]
+        for res, name, title, subset in figs:
+            for col, xlabel, suffix in TIME_MODES.values():
+                plot(res.assign(time_s=res[col]), OUT / f"{name}{suffix}.pdf", title, xlabel)
+            tables.append(res.assign(benchmark=bench, subset=subset))
+        if bench in COMBINED:
+            combined[bench] = figs[0][0]
+    for col, xlabel, suffix in TIME_MODES.values():
+        plot_combined({b: r.assign(time_s=r[col]) for b, r in combined.items()},
+                      OUT / f"pareto_combined{suffix}.pdf", xlabel)
     for t in tables:  # attrs hold DataFrames, which pd.concat cannot compare
         t.attrs = {}
     summary = pd.concat(tables).rename_axis("model").reset_index()
     summary.to_csv(OUT / "pareto_summary.csv", index=False)
     print(summary[["benchmark", "subset", "name", "improvability_pct",
-                   "median_time_per_1k_s", "imputed_datasets"]].round(3).to_string(index=False))
+                   *[c for c, _, _ in TIME_MODES.values()], "imputed_datasets"]].round(3).to_string(index=False))
 
 
 if __name__ == "__main__":

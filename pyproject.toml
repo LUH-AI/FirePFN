@@ -48,3 +48,14 @@ version = { attr = "firepfn.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["firepfn*"]
+
+[tool.ruff]
+target-version = "py312"
+extend-exclude = ["results", "dev"]
+
+[tool.ruff.lint]
+# Correctness only (syntax errors, undefined names, unused imports, ...); no style rules.
+select = ["E9", "F"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

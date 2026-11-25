@@ -16,10 +16,10 @@ from scipy.stats import friedmanchisquare, studentized_range
 
 try:  # python -m results.<script> (from the repo root)
     from .plot_pareto import (HERE, OURS_NAME, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
-                             HOLLOW, evaluate, load_results, model_color, save_fig)
+                             HOLLOW, evaluate, load_benchmark, model_color, save_fig)
 except ImportError:  # python <script>.py
     from plot_pareto import (HERE, OURS_NAME, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
-                            HOLLOW, evaluate, load_results, model_color, save_fig)
+                            HOLLOW, evaluate, load_benchmark, model_color, save_fig)
 
 OUT = HERE / "figures" / "cd"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -114,7 +114,7 @@ def draw_cd(ax, avg, cd, names, title=None):
 def main():
     results = {}
     for bench in BENCHES:
-        res = evaluate(load_results(bench), bench)
+        res = evaluate(load_benchmark(bench), bench)
         err = res.attrs["err_ds"]
         names = dict(zip(res.index, res.name + np.where(res.stand_in, " (stand-in)", "")))
         avg, cd, p, n = cd_stats(err)
