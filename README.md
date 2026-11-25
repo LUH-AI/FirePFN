@@ -24,12 +24,16 @@ A CUDA GPU is required (Triton kernels).
 ## Usage
 
 ```python
-from firepfn import FIREPFNClassifier
+from firepfn import FirePFNClassifier
 
-clf = FIREPFNClassifier(model_path="FirePFN.ckpt")   # TODO: Hugging Face download
+clf = FirePFNClassifier()   # downloads the released weights from Hugging Face on first use
 clf.fit(X_train, y_train)
 proba = clf.predict_proba(X_test)
 ```
+
+The weights are hosted at [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN) and
+cached by `huggingface_hub` after the first download. Pass `model_path=...` (or set
+`FIREPFN_MODEL_PATH`) to use a local checkpoint instead.
 
 Defaults (the protocol of the shipped `results/`, except the ensemble size: see
 [Evaluation](#evaluation)): at most 200 features (ANOVA F-score
@@ -37,16 +41,16 @@ selection, scored on at most 20k stratified training rows: `feature_selection="f
 at most 100,000 context rows (a stratified random subset of larger training sets:
 `max_context_rows=100_000`; `None` uses every row), two ensemble members, softmax temperature 1.0,
 bf16. More than 10 classes: `many_class_strategy="tree"` (default; a balanced class tree, fast), `"ecoc"`
-(error-correcting output codes: slightly more accurate, about 3x slower) or `"ovr"`. See `FIREPFNClassifier`'s
+(error-correcting output codes: slightly more accurate, about 3x slower) or `"ovr"`. See `FirePFNClassifier`'s
 docstring for the options (ensembling, many-class strategies).
 
-`FIREPFNClassifier` takes numeric arrays (NaN allowed). For pandas DataFrames with categorical or
+`FirePFNClassifier` takes numeric arrays (NaN allowed). For pandas DataFrames with categorical or
 string columns, wrap it:
 
 ```python
 from firepfn.encoding import make_dataframe_classifier
 
-clf = make_dataframe_classifier(FIREPFNClassifier(model_path="FirePFN.ckpt"))
+clf = make_dataframe_classifier(FirePFNClassifier())
 clf.fit(X_train_df, y_train)
 proba = clf.predict_proba(X_test_df)
 ```
@@ -61,7 +65,7 @@ tasks too (one column per class). All other non-numeric columns are ordinal-enco
 ## Training
 
 ```bash
-pip install "FirePFN[train] @ git+https://github.com/LUH-AI/FirePFN"
+pip install "fire-pfn[train] @ git+https://github.com/LUH-AI/FirePFN"
 # stage 1: from scratch (Kumo-Tabular encoder downloaded from Hugging Face and frozen), 4 GPUs
 torchrun --nproc_per_node=4 -m firepfn.train --config stage1 --out runs/stage1
 # stage 2: context-bucket schedule up to 32768 context rows, 8 GPUs
@@ -86,7 +90,7 @@ hyperparameters.
 ## Evaluation
 
 ```bash
-pip install "FirePFN[eval] @ git+https://github.com/LUH-AI/FirePFN"
+pip install "fire-pfn[eval] @ git+https://github.com/LUH-AI/FirePFN"
 pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=tabarena"
 pip install "bencheval @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=bencheval"
 

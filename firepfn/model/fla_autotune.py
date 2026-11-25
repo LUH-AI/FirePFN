@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Stop flash-linear-attention (fla) kernels from re-autotuning for every new sequence length.
 
-Several fla Triton kernels used by FIRE-PFN's GatedDeltaNet branch (l2norm, gated layer norm,
+Several fla Triton kernels used by FirePFN's GatedDeltaNet branch (l2norm, gated layer norm,
 short causal convolution, ...) take ``NB = cdiv(T, 2048)`` (or ``cdiv(B*T, 1024)``) as a
 ``tl.constexpr`` *and* as an autotuning key, although the kernel bodies never read it -- it only
 tells the autotuner how big the problem is. Every context size that lands on a new NB therefore

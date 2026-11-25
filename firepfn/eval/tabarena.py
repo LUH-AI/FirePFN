@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""Evaluate FIRE-PFN on the TabArena classification tasks (OpenML suite 457).
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""Evaluate FirePFN on the TabArena classification tasks (OpenML suite 457).
 
 Protocol (as in the paper):
 
@@ -90,15 +90,15 @@ def prefetch() -> None:
 # ---------------------------------------------------------------------------------------------- #
 
 def make_model(model_kwargs: dict):
-    """FIREPFNClassifier(**model_kwargs) behind the DataFrame encoding of firepfn.encoding.
+    """FirePFNClassifier(**model_kwargs) behind the DataFrame encoding of firepfn.encoding.
     The keys "target_encode_min_levels" (default 500; None = off) and "id_guard" (default True)
     are passed to the encoding."""
-    from firepfn import FIREPFNClassifier
+    from firepfn import FirePFNClassifier
     from firepfn.encoding import make_dataframe_classifier
     kw = dict(model_kwargs)
     te = kw.pop("target_encode_min_levels", 500)
     id_guard = kw.pop("id_guard", True)
-    return make_dataframe_classifier(FIREPFNClassifier(**kw), target_encode_min_levels=te,
+    return make_dataframe_classifier(FirePFNClassifier(**kw), target_encode_min_levels=te,
                                      skip_id_like=id_guard)
 
 
@@ -290,10 +290,10 @@ def _merge_rows(rows, path: Path) -> None:
 #  Suite
 # ---------------------------------------------------------------------------------------------- #
 
-def evaluate(output: Path, model_name="FIRE-PFN", model_kwargs=None, lite=False,
+def evaluate(output: Path, model_name="FirePFN", model_kwargs=None, lite=False,
              task_indices=None, task_types=("binary", "multiclass"), split_timeout=1800,
              warmup=True) -> None:
-    """Evaluate FIRE-PFN on TabArena, resuming from `output` if it exists."""
+    """Evaluate FirePFN on TabArena, resuming from `output` if it exists."""
     from tabarena.benchmark.task.openml import OpenMLTaskWrapper
 
     model_kwargs = dict(model_kwargs or {})
@@ -346,13 +346,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("prefetch", help="download the suite into the OpenML cache")
-    run = sub.add_parser("run", help="evaluate FIRE-PFN (resumes from --output)")
+    run = sub.add_parser("run", help="evaluate FirePFN (resumes from --output)")
     run.add_argument("--output", required=True, type=Path, help="result CSV")
-    run.add_argument("--name", default="FIRE-PFN", help="model name in the CSV")
+    run.add_argument("--name", default="FirePFN", help="model name in the CSV")
     run.add_argument("--model-path", default=None, help="checkpoint (default: released weights)")
     run.add_argument("--n-estimators", type=int, default=2)
     run.add_argument("--set", action="append", default=[], metavar="KEY=JSON",
-                     help="further FIREPFNClassifier arguments, e.g. --set max_features=100")
+                     help="further FirePFNClassifier arguments, e.g. --set max_features=100")
     run.add_argument("--lite", action="store_true", help="TabArena-Lite: repeat 0, fold 0 only")
     run.add_argument("--tasks", type=int, nargs="+", default=None,
                      help="only these task positions in the suite (0-based)")

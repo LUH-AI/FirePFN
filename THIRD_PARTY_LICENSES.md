@@ -1,6 +1,6 @@
 # Third-party code, weights and licenses
 
-FIRE-PFN's own code is licensed under the **BSD 3-Clause License** ([LICENSE](LICENSE)). The files
+FirePFN's own code is licensed under the **BSD 3-Clause License** ([LICENSE](LICENSE)). The files
 below contain code adapted from other projects. They keep their original license and are marked
 with an `SPDX-License-Identifier` header that names the origin and states that they were modified.
 All of these licenses allow redistribution within a BSD-3-Clause project.
@@ -36,14 +36,14 @@ Every other file in `firepfn/` is original work under BSD-3-Clause.
 
 ## Result data
 
-`results/` holds per-split results produced by the FIRE-PFN authors with this evaluation
-harness, for FIRE-PFN and the baselines on TabArena, TALENT, BeyondArena and RamanBench, plus the
+`results/` holds per-split results produced by the FirePFN authors with this evaluation
+harness, for FirePFN and the baselines on TabArena, TALENT, BeyondArena and RamanBench, plus the
 runtime scaling grid (numbers only; no third-party code, weights or benchmark data). Task and
 dataset names identify the benchmarks' public tasks.
 
 ## Model weights
 
-The parameters trained for FIRE-PFN are licensed under the **BSD 3-Clause License**
+The parameters trained for FirePFN are licensed under the **BSD 3-Clause License**
 ([LICENSE](LICENSE)), like the code. The released checkpoints also contain the **frozen
 Kumo-Tabular large classifier encoder** (`nvidia/Kumo-Tabular`, `large/classifier.pt`, revision
 `v1.0.1`), stored under the `table_encoder.*` keys. Those parameters are licensed under the

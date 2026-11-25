@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""scikit-learn interface of FIRE-PFN.
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""scikit-learn interface of FirePFN.
 
-    from firepfn import FIREPFNClassifier
-    clf = FIREPFNClassifier(model_path="fire-pfn.ckpt").fit(X_train, y_train)
+    from firepfn import FirePFNClassifier
+    clf = FirePFNClassifier().fit(X_train, y_train)   # released weights from Hugging Face
     proba = clf.predict_proba(X_test)
 
 ``fit`` preprocesses the training rows and encodes them once per ensemble member (encoder, label
@@ -37,13 +37,15 @@ def _member_batch_rows() -> int:
     return stream_ctx_rows() or 262144
 
 
-class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
-    """FIRE-PFN classifier.
+class FirePFNClassifier(BaseEstimator, ClassifierMixin):
+    """FirePFN classifier.
 
     Parameters
     ----------
-    model_path : str
-        Checkpoint file (release or training format, see firepfn.loading).
+    model_path : str or None, default=None
+        Checkpoint file (release or training format, see firepfn.loading). None downloads the
+        released weights from the Hugging Face Hub (``LUHAI/FirePFN``, cached after the first
+        call; the environment variable ``FIREPFN_MODEL_PATH`` points to a local file instead).
     n_estimators : int, default=2
         Ensemble members; each sees its own circular class shift, feature shift and context-row
         shift of the data (see firepfn.ensemble). Logits are averaged.
@@ -69,7 +71,7 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         Options for ClassDecomposition ("ecoc", "ovr"), e.g. {"n_columns": 12} for "ecoc".
     max_context_rows : int or None, default=100_000
         Fit on a stratified random subset (seeded by ``random_state``) of at most this many
-        training rows. FIRE-PFN was trained on contexts of up to 32,768 rows; beyond ~100k rows
+        training rows. FirePFN was trained on contexts of up to 32,768 rows; beyond ~100k rows
         more context no longer pays for its cost. None uses every training row (linear cost, runs
         to millions of rows on one GPU).
     precision : {"bf16", "fp16", "fp32"}, default="bf16"
@@ -121,15 +123,14 @@ class FIREPFNClassifier(BaseEstimator, ClassifierMixin):
         return "cuda" if torch.cuda.is_available() else "cpu"
 
     def _load_model(self, device: str):
-        if self.model_path is None:
-            raise ValueError("model_path is required (path to a FIRE-PFN checkpoint).")
-        key = (self.model_path, device)
+        from firepfn.loading import default_model_path, load_model
+        path = self.model_path if self.model_path is not None else default_model_path()
+        key = (path, device)
         if key not in _model_cache:
             # fla kernels otherwise re-autotune at every new context-size class.
             from firepfn.model.fla_autotune import patch as _patch_fla
             _patch_fla()
-            from firepfn.loading import load_model
-            _model_cache[key] = load_model(self.model_path, device=device)
+            _model_cache[key] = load_model(path, device=device)
         return _model_cache[key]
 
     def _autocast(self):

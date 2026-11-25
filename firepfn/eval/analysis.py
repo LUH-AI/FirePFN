@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Leaderboard, tables and plots from result CSVs (one row per model and split).
 
 Benchmarks (``benchmark``; TabArena, TALENT, BeyondArena, RamanBench -- same protocol for all):

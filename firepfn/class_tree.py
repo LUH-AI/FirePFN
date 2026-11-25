@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Balanced class tree for problems with more classes than the model's decoder has outputs.
 
 A node with at most ``max_classes`` classes is a leaf (its labels are the class indices within the
 node). Any other node splits its classes into ``min(ceil(K / max_classes), max_classes)``
 consecutive groups of (almost) equal size and predicts the group; it has one child per group.
-``FIREPFNClassifier`` (many_class_strategy="tree") fits one model state per node on the rows of the
+``FirePFNClassifier`` (many_class_strategy="tree") fits one model state per node on the rows of the
 node's classes and multiplies the branch probabilities along the path from the root to a class.
 The grouping follows TabICL's hierarchical classification (as in Inpriora).
 """

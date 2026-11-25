@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Plots of the paper: TabArena performance / runtime / improvability, runtime scaling grid."""
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ ALPHA = 0.7
 # Result-CSV model name -> (display name, color, marker, line style, group); group "fm" =
 # foundation models, "sub" = methods that subsample the context, "cpu" = CPU tree models.
 STYLE = {
-    "FIRE-PFN":          ("FIRE-PFN (ours)",        "#2a78d6", "o", "-",  "fm"),
+    "FirePFN":           ("FirePFN (ours)",         "#2a78d6", "o", "-",  "fm"),
     "TabPFN3_5_Fast":    ("TabPFN 3.5 Fast",        "#eb6834", "s", "-",  "fm"),
     "TabICLv2":          ("TabICLv2",               "#1baf7a", "^", "-",  "fm"),
     "Inpriora":          ("Inpriora",               "#eda100", "D", "-",  "fm"),
@@ -240,7 +240,7 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
                 ok = g[g["status"].isin(MEASURED)]
                 if ok.empty or (metric == "peak_gpu_mem_gb" and group == "cpu"):
                     continue
-                lw, z = (2.4, 5) if model == "FIRE-PFN" else (1.6, 3)
+                lw, z = (2.4, 5) if model == "FirePFN" else (1.6, 3)
                 ax.plot(ok["n_train"], ok[metric], color=color, ls=ls, lw=lw, marker=marker,
                         ms=5.5, mec=SURFACE, mew=0.8, zorder=z, label=_runtime_label(model))
                 why = _stop_reason(g)
@@ -255,7 +255,7 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
                                 xytext=(5, dy), textcoords="offset points", fontsize=7, color=INK2,
                                 zorder=6, bbox=dict(boxstyle="square,pad=0.1", fc=SURFACE,
                                                     ec="none", alpha=0.85))
-                if model == "FIRE-PFN" and metric == "peak_gpu_mem_gb":
+                if model == "FirePFN" and metric == "peak_gpu_mem_gb":
                     drop = ok[metric].values[1:] < 0.6 * ok[metric].values[:-1]
                     if drop.any():
                         k = int(np.argmax(drop)) + 1

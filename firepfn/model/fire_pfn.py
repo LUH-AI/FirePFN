@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""FIRE-PFN: frozen Kumo-Tabular row encoder + bidirectional SSM / linear-attention backbone over
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""FirePFN: frozen Kumo-Tabular row encoder + bidirectional SSM / linear-attention backbone over
 the context rows + query -> context cross-attention + MLP decoder.
 
     x (T, B, H), y (N, B)        T = N context rows followed by the query rows
@@ -76,7 +76,7 @@ class LabelEmbedding(nn.Linear):
         return F.linear(F.one_hot(y.long(), self.num_classes).float(), self.weight, self.bias)
 
 
-class FIREPFN(nn.Module):
+class FirePFN(nn.Module):
     def __init__(
         self,
         n_out: int = 10,
@@ -187,7 +187,7 @@ class FIREPFN(nn.Module):
         return out
 
     @classmethod
-    def from_config(cls, config: dict, device=None) -> "FIREPFN":
+    def from_config(cls, config: dict, device=None) -> "FirePFN":
         """Build from a training config or a release model config (see `resolve_config`)."""
         c = cls.resolve_config(config)
         return cls(

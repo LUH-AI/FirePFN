@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""FIRE-PFN training loop (single GPU or DDP via torchrun).
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""FirePFN training loop (single GPU or DDP via torchrun).
 
 Every optimizer step accumulates ``aggregate_k_gradients`` micro-steps; each micro-step is one
 batch of synthetic tables from the prior (with the context-bucket schedule: one bucket). Loss per
@@ -24,7 +24,7 @@ import torch
 import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-from firepfn.model import FIREPFN
+from firepfn.model import FirePFN
 from firepfn.train.optim import (AdaptiveClipThreshold, clip_grad_norm_per_group, cosine_schedule_with_warmup,
                                  make_optimizer, s_norm_penalty)
 from firepfn.train.prior import build_prior_dataset, build_prior_loader, to_micro_batch
@@ -52,7 +52,7 @@ def _seed_everything(seed: int):
     torch.manual_seed(seed)
 
 
-def _load_kumo(model: FIREPFN, spec):
+def _load_kumo(model: FirePFN, spec):
     """spec: local path, or (hf_repo, filename, revision)."""
     if isinstance(spec, (list, tuple)):
         from huggingface_hub import hf_hub_download
@@ -75,9 +75,9 @@ def save_checkpoint(path, model, optimizer, scheduler, clip, epoch, cfg):
 
 def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: str | None = None,
           seed: int = 0, use_wandb: bool = False, run_name: str = "firepfn"):
-    """Train FIRE-PFN.
+    """Train FirePFN.
 
-    init_checkpoint: start from these model weights (any FIRE-PFN / research checkpoint) with a
+    init_checkpoint: start from these model weights (any FirePFN / research checkpoint) with a
         fresh optimizer and the schedule at epoch 0 (stage 2 starts from the stage-1 model).
     resume: continue an interrupted run of this loop (model, optimizer, scheduler, epoch).
     """
@@ -91,16 +91,16 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
     start_epoch = 0
     resume_ckpt = torch.load(resume, map_location="cpu", weights_only=True) if resume else None
     if resume_ckpt is not None:
-        model = FIREPFN.from_config(resume_ckpt["config"])
+        model = FirePFN.from_config(resume_ckpt["config"])
         model.load_state_dict(resume_ckpt["model_state_dict"], strict=True)
         start_epoch = int(resume_ckpt["epoch"])
     elif init_checkpoint:
         from firepfn.loading import _read
         init_cfg, state, _ = _read(init_checkpoint)
-        model = FIREPFN.from_config(init_cfg)
+        model = FirePFN.from_config(init_cfg)
         model.load_state_dict(state, strict=True)
     else:
-        model = FIREPFN.from_config(cfg)
+        model = FirePFN.from_config(cfg)
         if cfg.get("kumo_pretrained"):
             _load_kumo(model, cfg["kumo_pretrained"])
     model.to(device)
@@ -119,7 +119,7 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
     if rank == 0:
         n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
         n_all = sum(p.numel() for p in model.parameters())
-        print(f"FIRE-PFN: {n_all / 1e6:.1f}M parameters ({n_train / 1e6:.1f}M trained), "
+        print(f"FirePFN: {n_all / 1e6:.1f}M parameters ({n_train / 1e6:.1f}M trained), "
               f"{world} GPU(s), epochs {start_epoch + 1}..{cfg['epochs']}", flush=True)
 
     # ------------------------------------------------------------------ data

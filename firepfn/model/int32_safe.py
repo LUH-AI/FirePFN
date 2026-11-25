@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""32-bit indexing guards for kernels that FIRE-PFN runs over the full context at inference.
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""32-bit indexing guards for kernels that FirePFN runs over the full context at inference.
 
 See _patch_torch_layernorm (torch.nn.LayerNorm > 2**32 elements) and, below, mamba_ssm's fused
 layer norm.
@@ -77,7 +77,7 @@ def _make_chunked(orig):
 def _patch_torch_layernorm():
     """torch.nn.LayerNorm (CUDA, torch 2.9.1) is wrong on one tensor of more than 2**32 elements:
     on (6M, 768) the rows past 2**32 / 768 ~ 5.59M come out wrong and the overflowing writes wrap
-    onto the first rows. FIRE-PFN's block norms, norm_f and
+    onto the first rows. FirePFN's block norms, norm_f and
     the cross-attention's norm_kv run over all context rows, which gave NaN predictions at 6M.
     Without gradients, inputs of >= 2**31 elements are normalized in row chunks instead."""
     import torch.nn as nn

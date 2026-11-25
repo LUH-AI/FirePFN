@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2022 Noah Hollmann, Samuel Müller, Katharina Eggensperger, Frank Hutter.
-# Copyright (c) 2025-2026, the FIRE-PFN authors (modifications).
+# Copyright (c) 2025-2026, the FirePFN authors (modifications).
 #
 # Ensemble members as in TabPFN v1 (https://github.com/PriorLabs/TabPFN, 2022 release,
 # tabpfn/scripts/transformer_prediction_interface.py; Apache License 2.0): every member sees a
 # circular class shift of the labels and a circular shift of the feature columns. Modified by the
-# FIRE-PFN authors: refactored into standalone functions, added circular shifts of the context rows,
+# FirePFN authors: refactored into standalone functions, added circular shifts of the context rows,
 # explicit RNG.
 """Ensemble members: (class shift, feature shift, context-row shift) per member."""
 import itertools

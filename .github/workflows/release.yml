@@ -2,7 +2,7 @@
 #
 # One-time setup:
 #   1. On PyPI (and TestPyPI) add a trusted publisher for project "fire-pfn":
-#        owner: LUH-AI   repository: FIRE-PFN   workflow: release.yml
+#        owner: LUH-AI   repository: FirePFN   workflow: release.yml
 #        environment: pypi   (TestPyPI: testpypi)
 #   2. In the GitHub repo settings create the environments "pypi" and "testpypi"
 #      (optionally with required reviewers for "pypi").

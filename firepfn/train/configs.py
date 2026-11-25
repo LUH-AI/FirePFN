@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""Training configurations of FIRE-PFN.
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""Training configurations of FirePFN.
 
-FIRE-PFN is trained in two stages, the second in three cosine lr cycles:
+FirePFN is trained in two stages, the second in three cosine lr cycles:
 
 ``stage1`` (research run hydrapfn7_124_kumo_large): from scratch, the Kumo-Tabular large encoder
     loaded from nvidia/Kumo-Tabular and frozen; 2048-row tables with 200..1024 context rows, up to
@@ -12,7 +12,7 @@ FIRE-PFN is trained in two stages, the second in three cosine lr cycles:
     cosine cycle, peak lr 1e-4, 8 GPUs.
 ``stage2_cyc2`` (hydrapfn7_133_131_ctx100_cyc2b) and ``stage2_cyc3`` (hydrapfn7_135_133_ctx100_cyc3):
     two more 250-epoch cycles of stage 2 at peak lr 5e-5, each from the previous cycle's final model
-    (``--init``) with its own context-bucket seed. The released FIRE-PFN checkpoint is the final
+    (``--init``) with its own context-bucket seed. The released FirePFN checkpoint is the final
     model of ``stage2_cyc3`` (epoch 250).
 
 Batch sizes are per GPU (each rank draws its own tables); "epoch" = num_steps optimizer steps.

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""DataFrame input for FIRE-PFN: encoding of non-numeric columns.
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""DataFrame input for FirePFN: encoding of non-numeric columns.
 
-FIREPFNClassifier takes numeric arrays. Real tables come as pandas DataFrames with categorical,
+FirePFNClassifier takes numeric arrays. Real tables come as pandas DataFrames with categorical,
 string, boolean or nullable columns. Two wrappers turn them into numbers:
 
 - ``OrdinalEncodedClassifier`` ordinal-encodes every non-numeric column (categories in sorted
-  order, unseen categories -> -1, missing stays NaN; FIRE-PFN handles missing values itself) and
+  order, unseen categories -> -1, missing stays NaN; FirePFN handles missing values itself) and
   maps predictions back to the original labels.
 - ``TargetEncodedClassifier`` first replaces high-cardinality categorical columns (more than
   ``min_levels`` distinct training values, default 500) by their target encoding, on binary
@@ -20,9 +20,9 @@ categorical columns.
 
 ``make_dataframe_classifier`` stacks both, as used in the evaluation::
 
-    from firepfn import FIREPFNClassifier
+    from firepfn import FirePFNClassifier
     from firepfn.encoding import make_dataframe_classifier
-    clf = make_dataframe_classifier(FIREPFNClassifier(model_path="fire-pfn.ckpt"))
+    clf = make_dataframe_classifier(FirePFNClassifier())
     clf.fit(X_train_df, y_train).predict_proba(X_test_df)
 """
 from __future__ import annotations

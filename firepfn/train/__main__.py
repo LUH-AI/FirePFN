@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""Train FIRE-PFN.
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""Train FirePFN.
 
     # stage 1 (from scratch), 4 GPUs
     torchrun --nproc_per_node=4 -m firepfn.train --config stage1 --out runs/stage1

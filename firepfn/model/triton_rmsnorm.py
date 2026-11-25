@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Fused RMSNorm forward (one read, one write, fp32 math in registers) for no-grad inference.
 
 torch 2.9's F.rms_norm runs as a chain of elementwise/reduction kernels with full-size

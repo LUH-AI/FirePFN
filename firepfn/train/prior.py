@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Synthetic training data: the TabICLv2 graph_scm prior (``tabicl`` package) as a DataLoader."""
 from __future__ import annotations
 

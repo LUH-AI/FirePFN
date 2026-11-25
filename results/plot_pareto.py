@@ -33,7 +33,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 # ---------------------------------------------------------------- config ----
 # Model id of our method in the CSVs.
-OURS = "FIRE-PFN"
+OURS = "FirePFN"
 OURS_NAME = "FirePFN"
 # Per-benchmark stand-in for OURS (shown as "(stand-in)"), if a run is missing.
 OURS_OVERRIDE = {}

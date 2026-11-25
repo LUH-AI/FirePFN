@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-"""Fit + predict time and peak GPU memory of FIRE-PFN against the number of context rows.
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""Fit + predict time and peak GPU memory of FirePFN against the number of context rows.
 
 For every context size, in a fresh process (clean CUDA context and peak-memory counter; an
 out-of-memory error cannot affect later sizes):
@@ -136,10 +136,10 @@ def run_one(ctx, model_name, model_kwargs, n_train, a, timeout):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--output", required=True, type=Path, help="result CSV (resumed if present)")
-    ap.add_argument("--name", default="FIRE-PFN", help="model name in the CSV")
+    ap.add_argument("--name", default="FirePFN", help="model name in the CSV")
     ap.add_argument("--model-path", default=None, help="checkpoint (default: released weights)")
     ap.add_argument("--set", action="append", default=[], metavar="KEY=JSON",
-                    help="further FIREPFNClassifier arguments")
+                    help="further FirePFNClassifier arguments")
     ap.add_argument("--sizes", type=int, nargs="+", default=DEFAULT_SIZES)
     ap.add_argument("--n-test", type=int, default=1000)
     ap.add_argument("--n-features", type=int, default=20)
@@ -153,7 +153,7 @@ def main(argv=None):
                     help="per-size process timeout, warmup included")
     args = ap.parse_args(argv)
 
-    # The full training set as context (no 100k-row cap): the grid measures how FIRE-PFN scales
+    # The full training set as context (no 100k-row cap): the grid measures how FirePFN scales
     # with the context size. --set max_context_rows=100000 gives the capped default instead.
     kwargs = {"model_path": args.model_path, "max_context_rows": None}
     for kv in args.set:

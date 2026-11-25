@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT AND Apache-2.0
 # Copyright (c) 2024, Sukjun Hwang, Aakash Lahoti, Ratish Puduppully, Tri Dao, Albert Gu.
-# Copyright (c) 2025-2026, the FIRE-PFN authors (modifications).
+# Copyright (c) 2025-2026, the FirePFN authors (modifications).
 #
 # Hydra2: bidirectional SSM block built on the Mamba-3 SISO scan kernel.
 # Derived from Hydra (https://github.com/goombalab/hydra, hydra.py, MIT License), which builds on
-# Mamba-2 (https://github.com/state-spaces/mamba, Apache License 2.0). Modified by the FIRE-PFN
+# Mamba-2 (https://github.com/state-spaces/mamba, Apache License 2.0). Modified by the FirePFN
 # authors: Mamba-3 upgrades below, separate dt/A/trap projections, int32-safe gated norm, and
 # memory-bounded segmented inference for very long contexts.
 #
@@ -14,7 +14,7 @@
 #   2. Trapezoid gate    - a `trap` term (sigmoid-gated) improves the numerical
 #      stability of the discretised integration step.
 #   3. RoPE angles       - rotary positional embeddings (controlled by
-#      `rope_fraction`) are woven directly into the SSM scan (FIRE-PFN uses
+#      `rope_fraction`) are woven directly into the SSM scan (FirePFN uses
 #      rope_fraction=0: rows are an exchangeable set).
 #
 # The bidirectionality is kept through the same batch-doubling trick as Hydra:

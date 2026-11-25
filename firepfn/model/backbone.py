@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Row-axis backbone: a stack of pre-norm residual blocks with one sequence mixer each.
 
 The mixer of block i is chosen by ``layer_pattern[i]``:
@@ -8,7 +8,7 @@ The mixer of block i is chosen by ``layer_pattern[i]``:
     "attn"      RowLinearAttentionBranch -- non-causal gated linear attention (linear_attention.py)
     "deltanet"  GatedDeltaNetBranch -- bidirectional Gated DeltaNet (deltanet.py)
 
-FIRE-PFN uses ``["ssm", "ssm", "attn", "ssm", "deltanet", "attn"]``. The backbone runs over the
+FirePFN uses ``["ssm", "ssm", "attn", "ssm", "deltanet", "attn"]``. The backbone runs over the
 context rows only (queries read them through the cross-attention). Parameter names
 (``blocks.{i}.mixer.{kind}.*``, ``blocks.{i}.norm``, ``norm_f``) are those of the released
 checkpoints.

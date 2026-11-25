@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# Copyright (c) 2025-2026, the FIRE-PFN authors (modifications).
+# Copyright (c) 2025-2026, the FirePFN authors (modifications).
 #
 # Re-implementation of the Kumo-Tabular row embedding from NVIDIA structured-data-models
 # (https://github.com/NVIDIA/structured-data-models), licensed under the Apache License 2.0.
-# Modified by the FIRE-PFN authors: state-dict compatible re-implementation with the efficiency
+# Modified by the FirePFN authors: state-dict compatible re-implementation with the efficiency
 # changes listed below (shared group projection, chunked/streamed no-grad inference, recompute),
 # per-table column counts and split context/query encoding. The pretrained weights it loads are
 # licensed separately under OpenMDW-1.1 (see LICENSES/).

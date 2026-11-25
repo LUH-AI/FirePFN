@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Bidirectional Gated DeltaNet over the row axis (backbone mixer "deltanet").
 
 Wraps fla's GatedDeltaNet (Yang et al., "Gated Delta Networks: Improving Mamba2 with Delta Rule",

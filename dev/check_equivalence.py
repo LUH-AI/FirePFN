@@ -77,7 +77,7 @@ def run(side, out):
             return HydraPFNClassifier2(checkpoint_path=CKPT, n_estimators=kw.pop("n_estimators", 1),
                                        max_features=200, num_pcps=1, feature_selection="f_classif", **kw)
     else:
-        from firepfn import FIREPFNClassifier
+        from firepfn import FirePFNClassifier
 
         def make(kw):
             # Research classifier defaults (the release defaults are T=1.0, a 100k-row cap and
@@ -85,7 +85,7 @@ def run(side, out):
             kw = dict(kw)
             kw["many_class_strategy"] = {"ecoc_rest": "ecoc", "tree_node": "tree"}.get(
                 kw.get("many_class_strategy"), kw.get("many_class_strategy", "tree"))
-            return FIREPFNClassifier(model_path=CKPT, **{"softmax_temperature": 0.8,
+            return FirePFNClassifier(model_path=CKPT, **{"softmax_temperature": 0.8,
                                                          "max_context_rows": None,
                                                          "n_estimators": 1, **kw})
     if os.environ.get("EQ_PIN_AUTOTUNE") == "1":

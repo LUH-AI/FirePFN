@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Context-size bucket schedule: every optimizer step covers the whole range of table sizes.
 
 Each optimizer step consists of one micro-step per context-size bucket, in a shuffled order. A

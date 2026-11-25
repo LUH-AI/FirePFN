@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
-from firepfn.model.fire_pfn import FIREPFN
+# Copyright (c) 2025-2026, the FirePFN authors.
+from firepfn.model.fire_pfn import FirePFN
 
-__all__ = ["FIREPFN"]
+__all__ = ["FirePFN"]

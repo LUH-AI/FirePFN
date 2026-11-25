@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """In-place, memory-bounded context encoding for very long contexts (no-grad inference only).
 
 The backbone (pre-norm residual blocks, one mixer each, no MLP) computes

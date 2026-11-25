@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Non-causal gated linear attention over the row axis (backbone mixer "attn")."""
 import torch
 import torch.nn as nn

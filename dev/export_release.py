@@ -1,10 +1,10 @@
-"""Export the FIRE-PFN release checkpoint from the research training checkpoint and verify it.
+"""Export the FirePFN release checkpoint from the research training checkpoint and verify it.
 
     python dev/export_release.py SRC.cpkt DST.ckpt [--release 135-e250|131-e140]
 
 1. export (weights + complete model config + metadata; read back and compared tensor by tensor),
 2. print a summary (parameters per module, dtypes, file sizes, sha256) and write DST.json,
-3. predict_proba with FIREPFNClassifier from SRC and from DST on a few datasets: must be identical.
+3. predict_proba with FirePFNClassifier from SRC and from DST on a few datasets: must be identical.
 
 Maintainer script (needs a GPU and the research checkpoint); not part of the public release.
 """
@@ -49,11 +49,11 @@ def datasets():
 def predict_all(model_path):
     from sklearn.model_selection import train_test_split
 
-    from firepfn import FIREPFNClassifier
+    from firepfn import FirePFNClassifier
     res = {}
     for name, (X, y) in datasets().items():
         Xtr, Xte, ytr, _ = train_test_split(X, y, test_size=0.3, random_state=0, stratify=y)
-        clf = FIREPFNClassifier(model_path=model_path).fit(Xtr, ytr)
+        clf = FirePFNClassifier(model_path=model_path).fit(Xtr, ytr)
         res[name] = clf.predict_proba(Xte)
     return res
 
@@ -77,7 +77,7 @@ RELEASES = {
 def main(src, dst, release="135-e250"):
     from firepfn.loading import export_release_checkpoint
     meta = {
-        "name": "FIRE-PFN",
+        "name": "FirePFN",
         **RELEASES[release],
         "source_sha256": sha256(src),
         "training_data": "synthetic only: TabICLv2 graph_scm prior (tabicl 2.2.0)",

@@ -50,9 +50,9 @@ def run(side, batch_path, out):
         fwd = lambda: model((None, x, y), single_eval_pos=n)[0]   # noqa: E731
     else:
         from firepfn.loading import _read
-        from firepfn.model import FIREPFN
+        from firepfn.model import FirePFN
         cfg, state, _ = _read(CKPT)
-        model = FIREPFN.from_config(cfg)
+        model = FirePFN.from_config(cfg)
         model.load_state_dict(state, strict=True)
         model.cuda()
         fwd = lambda: model(x, y, n)   # noqa: E731

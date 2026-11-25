@@ -1,4 +1,4 @@
-"""TabArena-Lite smoke run of the release runner vs. the shipped FIRE-PFN rows (same splits).
+"""TabArena-Lite smoke run of the release runner vs. the shipped FirePFN rows (same splits).
 
     python dev/check_tabarena_smoke.py RUN_CSV
 

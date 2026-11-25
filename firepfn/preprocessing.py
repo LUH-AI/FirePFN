@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Input preprocessing (scikit-learn transformers), fit on the training rows:
 
-  1. feature selection        -- cap the table at max_features columns (FIRE-PFN: 200, f_classif_sub)
+  1. feature selection        -- cap the table at max_features columns (FirePFN: 200, f_classif_sub)
   2. DataNormalizer           -- standardize with training mean/std, clip to +-100
   3. ConstantFeatureRemover   -- drop columns constant in the training rows
   4. OutlierClipper           -- two-pass 4-sigma bounds, log-soft clipping beyond them
@@ -267,7 +267,7 @@ def make_preprocessing_pipeline(max_features: int = 200, feature_selection: str 
 
     feature_selection: how to cap the table at max_features columns --
       'f_classif'        top ANOVA F-scores on all rows
-      'f_classif_sub'    the same, scored on <= 20k stratified rows (FIRE-PFN default; faster
+      'f_classif_sub'    the same, scored on <= 20k stratified rows (FirePFN default; faster
                          on large tables)
       'random'           random subset
       'mutual_info' / 'extra_trees'   top supervised scores on <= 10k rows

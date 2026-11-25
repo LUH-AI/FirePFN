@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2023-2025, Tri Dao, Albert Gu.
-# Copyright (c) 2025-2026, the FIRE-PFN authors (modifications).
+# Copyright (c) 2025-2026, the FirePFN authors (modifications).
 #
 # Adapted from Mamba (https://github.com/state-spaces/mamba): mamba_ssm/modules/block.py (Block)
 # and mamba_ssm/models/mixer_seq_simple.py (_init_weights), licensed under the Apache License 2.0.
-# Modified by the FIRE-PFN authors: reduced to the configuration FIRE-PFN uses (LayerNorm pre-norm,
+# Modified by the FirePFN authors: reduced to the configuration FirePFN uses (LayerNorm pre-norm,
 # no fused add+norm, no MLP, residual kept in the activation dtype).
 """Pre-norm residual block and weight initialisation of the backbone."""
 import math

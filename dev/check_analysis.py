@@ -1,4 +1,4 @@
-"""Release analysis on results/<benchmark> == research analysis (FIRE-PFN = HydraPFN_135_final)?
+"""Release analysis on results/<benchmark> == research analysis (FirePFN = HydraPFN_135_final)?
 
     python dev/check_analysis.py /bigwork/nhwpmawe/hydrapfn OUTDIR
 """
@@ -50,7 +50,7 @@ def check(name, research_name):
     raw["model"] = raw["model"].replace({"HydraPFN_135_final_tree_std": "HydraPFN_135_final"})
     raw = raw.drop_duplicates(["task_id", "repeat", "fold", "model"], keep="last")  # tree rows last
     raw = raw[raw["model"].isin(BASE + ["HydraPFN_135_final"])]
-    raw["model"] = raw["model"].replace({"HydraPFN_135_final": "FIRE-PFN"})
+    raw["model"] = raw["model"].replace({"HydraPFN_135_final": "FirePFN"})
     raw = r_err(raw)
     r_imp, r_rep = R.impute_missing_splits(raw, "RandomForest", R.METRIC, verbose=False)
     r_imp, _ = R.restrict_runtime_to_common_tasks(r_imp, verbose=False)

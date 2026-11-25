@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Many-class classification by decomposition into problems the base model handles natively.
 
-FIRE-PFN's decoder has a fixed number of logits (10). ``ClassDecomposition`` turns a K-class
+FirePFN's decoder has a fixed number of logits (10). ``ClassDecomposition`` turns a K-class
 problem into a set of base problems with at most ``max_classes`` classes each and recombines
 their probabilities. Strategies:
 

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025, Soda team @ Inria.
-# Copyright (c) 2026, the FIRE-PFN authors (modifications).
+# Copyright (c) 2026, the FirePFN authors (modifications).
 #
 # From TabICL (https://github.com/soda-inria/tabicl), src/tabicl/prior/_dataset.py, BSD 3-Clause
 # License (see LICENSES/BSD-3-Clause-TabICL.txt). Everything else of the prior is imported from the
 # `tabicl` package (== 2.2.0), whose remaining prior modules are unchanged. Modified by the
-# FIRE-PFN authors:
+# FirePFN authors:
 #   * get_batch(..., forced_group_hp=...) and sample_group_hp(): fix seq_len / train_size /
 #     num_features / num_classes / sampled hyperparameters for a whole call (used by the
 #     context-bucket schedule, firepfn/train/schedule.py);

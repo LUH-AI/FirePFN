@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Optimizer, learning-rate schedule, gradient clipping and the linear-attention penalty."""
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
-# Copyright (c) 2025-2026, the FIRE-PFN authors.
+# Copyright (c) 2025-2026, the FirePFN authors.
 """Fused split-half RoPE forward for no-grad inference.
 
 kumo._apply_rope in eager mode costs ~8 full passes over q/k (4 muls, sub, add, cat, on strided
