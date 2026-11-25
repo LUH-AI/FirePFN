@@ -17,3 +17,7 @@ outputs/
 .env
 
 .DS_Store
+
+# internal release notes (kept locally, not published)
+RELEASE_CHECKLIST.md
+RELEASE_PLAN.md
