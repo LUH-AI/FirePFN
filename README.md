@@ -1,6 +1,7 @@
 # FirePFN
 
-TODO: paper title, authors, citation.
+*FirePFN: Fast In-Context Representation Encoding for Scaling PFNs*.
+[Felix Koch](https://github.com/felixmkoch), [Sasa Mladenovic](https://github.com/sasa-ml), Marius Lindauer, Benjamin Tischler, and [Marcel Wever](https://github.com/mwever). Arxiv 2026
 
 FirePFN is a tabular foundation model for in-context classification. A frozen, pretrained
 Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes the context rows:
@@ -13,13 +14,52 @@ rows on one GPU.
 
 ## Install
 
+**Requirements:** Linux, an NVIDIA GPU with CUDA (the model runs Triton and Mamba kernels), and
+Python 3.12 or 3.13.
+
 ```bash
-pip install torch            # >= 2.9.1, CUDA build
-pip install mamba-ssm        # >= 2.3.2 with the Mamba-3 kernels (release wheel matching torch/CUDA)
+# 1. a fresh environment
+python -m venv .venv && source .venv/bin/activate
+
+# 2. PyTorch >= 2.9.1, CUDA build (pick the command for your CUDA version on pytorch.org)
+pip install "torch>=2.9.1"
+
+# 3. mamba-ssm >= 2.3.2 (Mamba-3 kernels), built against the installed torch
+pip install "mamba-ssm>=2.3.2" --no-build-isolation
+
+# 4. FirePFN
 pip install git+https://github.com/LUH-AI/FirePFN
 ```
 
-A CUDA GPU is required (Triton kernels).
+Building mamba-ssm from source takes a while. A prebuilt wheel from the
+[mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
+and CUDA versions is faster: `pip install <wheel-url>` before step 4.
+
+**Model weights.** The checkpoint is hosted at
+[huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` downloads
+it on first use and caches it (`~/.cache/huggingface`, or `$HF_HOME`). On machines without
+internet access, download `fire-pfn.ckpt` beforehand and pass `model_path="fire-pfn.ckpt"` or set
+`FIREPFN_MODEL_PATH`:
+
+```bash
+huggingface-cli download LUHAI/FirePFN fire-pfn.ckpt --local-dir .
+```
+
+**Check the install:**
+
+```bash
+python -c "
+from sklearn.datasets import load_breast_cancer
+from sklearn.model_selection import train_test_split
+from firepfn import FirePFNClassifier
+X, y = load_breast_cancer(return_X_y=True)
+X_tr, X_te, y_tr, y_te = train_test_split(X, y, random_state=0)
+print('accuracy:', FirePFNClassifier().fit(X_tr, y_tr).score(X_te, y_te))
+"
+```
+
+Extras: `fire-pfn[train]` for training and `fire-pfn[eval]` for the benchmarks (see
+[Training](#training) and [Evaluation](#evaluation)).
 
 ## Usage
 
@@ -122,13 +162,13 @@ pip install "bencheval @ git+https://github.com/autogluon/tabarena.git@1a394bd1d
 
 # TabArena classification tasks (OpenML suite 457), official splits; resumes from --output
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache
-python -m firepfn.eval.tabarena run --model-path FirePFN.ckpt --output my_results/tabarena.csv
+python -m firepfn.eval.tabarena run --output my_results/tabarena.csv
 #   defaults = protocol of the shipped results/ (te500 + ID guard, f_classif_sub, 100k context
 #   cap, T=1.0); --no-target-encode / --no-id-guard switch the encoding steps off
 
 # fit + predict time and peak GPU memory vs. context rows (paper: 20 / 200 / 500 features);
 # runs without the 100k context cap, i.e. on the full context
-python -m firepfn.eval.runtime --model-path FirePFN.ckpt --n-features 20 --output my_results/runtime_f20.csv
+python -m firepfn.eval.runtime --n-features 20 --output my_results/runtime_f20.csv
 
 # leaderboard (CSV + LaTeX) and plots; your rows replace the shipped FirePFN rows of the same name
 python -m firepfn.eval.analysis benchmark --results results/tabarena/*.csv my_results/tabarena.csv --out out/tabarena
