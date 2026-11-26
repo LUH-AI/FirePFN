@@ -107,6 +107,88 @@ def token_buffer_fits(nbytes: int) -> bool:
     return nbytes * 1.1 + 12 * 2**30 <= free
 
 
+def offload_mode() -> str:
+    """FIREPFN_STREAM_OFFLOAD: where the streaming path keeps its (B, N, D) fp32 context buffer.
+    "auto" (default): host memory when the buffer plus a working-set margin does not fit in the
+    free GPU memory; "1": always host; "0": always GPU."""
+    return os.environ.get("FIREPFN_STREAM_OFFLOAD", "auto").strip().lower()
+
+
+def offload_margin_bytes() -> int:
+    """GPU memory kept free for the encoder / backbone / cross-attention working sets when "auto"
+    decides whether the context buffer stays on the GPU (FIREPFN_STREAM_OFFLOAD_MARGIN_GB, 40)."""
+    return int(float(os.environ.get("FIREPFN_STREAM_OFFLOAD_MARGIN_GB", 40)) * 2**30)
+
+
+def _free_gpu_bytes() -> int:
+    allocated = torch.cuda.memory_allocated()
+    free_dev, _ = torch.cuda.mem_get_info()
+    free = free_dev + torch.cuda.memory_reserved() - allocated
+    cap = os.environ.get("FIREPFN_GPU_CAP_GB")
+    if cap:
+        free = min(free, int(float(cap) * 2**30) - allocated)
+    return free
+
+
+class HostBuffer:
+    """A (B, L, D) buffer in (page-locked) host memory that the streaming code indexes like a
+    device tensor: `buf[:, s:e]` returns a device copy of those rows, `buf[:, s:e] = t` writes
+    them back, and `buf[:, s:e] += t` (Python: get, add on the device, set) updates them. Every
+    access in stream_infer / FirePFN streaming goes through one row range at a time, so the
+    device only ever holds one segment / key chunk of the buffer. Copies are synchronous, so
+    the read-before-write order of the streamed mixers is kept as is; values are bit-identical
+    to the device buffer (fp32 in, fp32 out, same arithmetic on the device).
+
+    The memory is pinned with cudaHostRegister instead of torch's pinned allocator, which rounds
+    a block up to the next power of two (a 366 GiB buffer would take 512 GiB). Set
+    FIREPFN_STREAM_OFFLOAD_PIN=0 to keep it pageable (slower copies)."""
+
+    def __init__(self, shape, device, dtype=torch.float32):
+        self.host = torch.empty(shape, dtype=dtype)
+        self.device = torch.device(device)
+        self.dtype = dtype
+        self.shape = self.host.shape
+        self._registered = False
+        if os.environ.get("FIREPFN_STREAM_OFFLOAD_PIN", "1") != "0" and self.host.numel() > 0:
+            nbytes = self.host.numel() * self.host.element_size()
+            err = torch.cuda.cudart().cudaHostRegister(self.host.data_ptr(), nbytes, 0)
+            self._registered = int(err) == 0  # cudaSuccess; otherwise stay pageable
+
+    @property
+    def pinned(self) -> bool:
+        return self._registered
+
+    def __getitem__(self, key):
+        return self.host[key].to(self.device)
+
+    def __setitem__(self, key, value):
+        self.host[key].copy_(value)
+
+    def __del__(self):
+        if getattr(self, "_registered", False):
+            try:
+                torch.cuda.cudart().cudaHostUnregister(self.host.data_ptr())
+            except Exception:
+                pass
+            self._registered = False
+
+
+def context_buffer(shape, device):
+    """The streaming path's (B, N, D) fp32 context buffer: on the device, or a HostBuffer
+    (offload_mode())."""
+    mode = offload_mode()
+    nbytes = 4
+    for n in shape:
+        nbytes *= int(n)
+    host = mode in ("1", "true", "host") or (
+        mode == "auto" and torch.device(device).type == "cuda"
+        and nbytes + offload_margin_bytes() > _free_gpu_bytes())
+    if host:
+        with phase(f"host context buffer ({nbytes / 2**30:.1f} GiB)"):
+            return HostBuffer(shape, device)
+    return torch.empty(shape, device=device, dtype=torch.float32)
+
+
 def query_chunk_rows() -> int:
     """predict_from_cache processes query rows in chunks of this size; 0 disables chunking."""
     return int(os.environ.get("FIREPFN_QUERY_CHUNK_ROWS", 16384))

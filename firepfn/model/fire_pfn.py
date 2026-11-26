@@ -345,7 +345,9 @@ class FirePFN(nn.Module):
                 norm_stats = tuple(torch.cat(t, dim=-1) for t in zip(*parts))
                 del parts
             pre = lambda t: kumo_norm_apply(t, norm_stats)                 # noqa: E731
-        buf = torch.empty(B, N, self.context_proj.in_features, device=x_bf.device, dtype=torch.float32)
+        # The one full-length tensor of this path, 4 bytes x ninp per context row; kept in host
+        # memory (stream_infer.HostBuffer) when it does not fit on the GPU next to the working sets.
+        buf = stream_infer.context_buffer((B, N, self.context_proj.in_features), x_bf.device)
 
         def write(s, e, rows):
             r = rows.float()
