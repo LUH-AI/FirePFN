@@ -168,53 +168,78 @@ class HostBuffer:
 
     The memory is pinned with cudaHostRegister instead of torch's pinned allocator, which rounds
     a block up to the next power of two (a 366 GiB buffer would take 512 GiB). The driver
-    rejects a single registration above 512 GiB, so the buffer is registered in pieces of at
-    most FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB (default 256) GiB; if any piece fails, it stays
-    pageable. Set FIREPFN_STREAM_OFFLOAD_PIN=0 to keep it pageable (slower copies)."""
+    rejects a single registration above 512 GiB, and a copy may not span two registrations, so
+    the rows are kept in separate pieces of at most FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB (default
+    256) GiB, each registered on its own, and an access that crosses a piece boundary is split
+    there. If any registration fails, the buffer stays pageable. Set FIREPFN_STREAM_OFFLOAD_PIN=0
+    to keep it pageable (slower copies)."""
 
     def __init__(self, shape, device, dtype=torch.float32):
-        self.host = torch.empty(shape, dtype=dtype)
+        B, L, D = shape
         self.device = torch.device(device)
         self.dtype = dtype
-        self.shape = self.host.shape
-        self._regions = []  # base pointers of the registered pieces
-        if os.environ.get("FIREPFN_STREAM_OFFLOAD_PIN", "1") != "0" and self.host.numel() > 0:
+        self.shape = torch.Size(shape)
+        chunk_gb = float(os.environ.get("FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB", "256"))
+        row_bytes = max(1, B * D * torch.tensor([], dtype=dtype).element_size())
+        rows = max(1, int(chunk_gb * 2**30) // row_bytes)
+        self.starts = list(range(0, L, rows)) or [0]
+        self.pieces = [torch.empty(B, min(rows, L - s), D, dtype=dtype) for s in self.starts]
+        self._registered = []  # pieces registered with cudaHostRegister
+        if os.environ.get("FIREPFN_STREAM_OFFLOAD_PIN", "1") != "0" and L > 0:
             self._register()
 
     def _register(self):
         cudart = torch.cuda.cudart()
-        base = self.host.data_ptr()
-        nbytes = self.host.numel() * self.host.element_size()
-        chunk_gb = float(os.environ.get("FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB", "256"))
-        chunk = max(2**21, int(chunk_gb * 2**30) // 2**21 * 2**21)  # multiple of 2 MiB
-        for off in range(0, nbytes, chunk):
-            err = cudart.cudaHostRegister(base + off, min(chunk, nbytes - off), 0)
+        for t in self.pieces:
+            err = cudart.cudaHostRegister(t.data_ptr(), t.numel() * t.element_size(), 0)
             if int(err) != 0:  # not cudaSuccess: undo, clear the error, stay pageable
                 _clear_cuda_error()
                 self._unregister()
+                nbytes = sum(p.numel() * p.element_size() for p in self.pieces)
                 warnings.warn(f"FirePFN: could not pin the {nbytes / 2**30:.1f} GiB host context "
                               f"buffer ({err}); using pageable memory (slower copies)")
                 return
-            self._regions.append(base + off)
+            self._registered.append(t)
 
     def _unregister(self):
         cudart = torch.cuda.cudart()
-        for ptr in self._regions:
-            cudart.cudaHostUnregister(ptr)
-        self._regions = []
+        for t in self._registered:
+            cudart.cudaHostUnregister(t.data_ptr())
+        self._registered = []
 
     @property
     def pinned(self) -> bool:
-        return bool(self._regions)
+        return bool(self._registered)
+
+    def _parts(self, key):
+        """(piece, start, end, offset in the requested range) for `buf[:, s:e]`."""
+        if not (isinstance(key, tuple) and len(key) == 2 and key[0] == slice(None)
+                and isinstance(key[1], slice) and key[1].step in (None, 1)):
+            raise TypeError(f"HostBuffer supports buf[:, s:e] only, got {key!r}")
+        s, e, _ = key[1].indices(self.shape[1])
+        out = []
+        for p0, t in zip(self.starts, self.pieces):
+            a, b = max(s, p0), min(e, p0 + t.shape[1])
+            if a < b:
+                out.append((t, a - p0, b - p0, a - s))
+        return out, max(0, e - s)
 
     def __getitem__(self, key):
-        return self.host[key].to(self.device)
+        parts, n = self._parts(key)
+        if len(parts) == 1:
+            t, a, b, _ = parts[0]
+            return t[:, a:b].to(self.device)
+        if not parts:
+            return torch.empty(self.shape[0], n, self.shape[2], dtype=self.dtype, device=self.device)
+        return torch.cat([t[:, a:b].to(self.device) for t, a, b, _ in parts], dim=1)
 
     def __setitem__(self, key, value):
-        self.host[key].copy_(value)
+        parts, _ = self._parts(key)
+        for t, a, b, o in parts:
+            t[:, a:b].copy_(value[:, o:o + (b - a)])
 
     def __del__(self):
-        if getattr(self, "_regions", None):
+        if getattr(self, "_registered", None):
             try:
                 self._unregister()
             except Exception:

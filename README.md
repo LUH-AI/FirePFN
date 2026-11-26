@@ -116,9 +116,10 @@ with a single buffer of 4 KiB per context row: one ensemble member, at 20 featur
 242 GB at 56M rows. When that buffer, plus 40 GiB of working memory, does not fit into the GPU
 memory still free, FirePFN keeps it in page-locked host memory instead and copies one block of rows
 to the GPU at a time. The predictions are bit-identical, and the run is about 25-30% slower. On one
-B300 at 20 features, this happens from about 58M rows on: 64M / 96M / 100M / 128M rows then take
-968 / 1449 / 1512 / 1934 s at 29 / 34 / 35 / 45 GB of GPU memory. The host needs the buffer's size
-in free RAM: 244 / 366 / 381 / 488 GiB at 64M / 96M / 100M / 128M rows. Wider
+B300 at 20 features, this happens from about 58M rows on: 64M / 96M / 100M / 128M / 150M rows then
+take 968 / 1449 / 1512 / 1934 / 2271 s at 29 / 34 / 35 / 45 / 53 GB of GPU memory. The host needs
+the buffer's size in free RAM: 244 / 366 / 381 / 488 / 572 GiB at 64M / 96M / 100M / 128M / 150M
+rows. Wider
 tables, smaller or shared GPUs, and further ensemble members, whose buffers stay on the GPU for
 prediction, switch earlier.
 
@@ -190,7 +191,7 @@ Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 | `results/talent/` | TALENT | 200 | 1 |
 | `results/beyondarena/` | BeyondArena (random, grouped and temporal splits) | 98 | up to 5 repeats x 3 folds |
 | `results/ramanbench/` | RamanBench | 21 | 3 folds |
-| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; FirePFN at 20 features up to 128M rows) | -- | -- |
+| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; FirePFN at 20 features up to 150M rows) | -- | -- |
 
 All raw results were obtained with single estimators only, for FirePFN and the baselines alike:
 FirePFN with `n_estimators=1` (one ensemble member, not the default of two), every
@@ -206,8 +207,8 @@ streaming context path (more than 262,144 rows), and `token_recompute` the rows 
 full token buffer no longer fit on the GPU, so the encoder recomputed its column summaries in extra
 passes over the context (16M rows and up at 20 features, 4M and up at 200 / 500 features; markedly
 slower per row). These two columns were added after the runs, from the code's thresholds and the
-drop in peak GPU memory; `python -m firepfn.eval.runtime` now records all four itself. The 128M row is marked `over_budget` (fit +
-predict above 30 minutes), a valid measurement.
+drop in peak GPU memory; `python -m firepfn.eval.runtime` now records all four itself. The 128M and 150M rows are
+marked `over_budget` (fit + predict above 30 minutes); both are valid measurements.
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with
 RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The leaderboard
