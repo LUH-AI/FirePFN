@@ -58,7 +58,7 @@ print('accuracy:', FirePFNClassifier().fit(X_tr, y_tr).score(X_te, y_te))
 "
 ```
 
-Extras: `fire-pfn[train]` for training and `fire-pfn[eval]` for the benchmarks (see
+Extras: `FirePFN[train]` for training and `FirePFN[eval]` for the benchmarks (see
 [Training](#training) and [Evaluation](#evaluation)).
 
 ## Usage
@@ -136,7 +136,7 @@ Environment variables:
 ## Training
 
 ```bash
-pip install "fire-pfn[train] @ git+https://github.com/LUH-AI/FirePFN"
+pip install "FirePFN[train] @ git+https://github.com/LUH-AI/FirePFN"
 # stage 1: from scratch (Kumo-Tabular encoder downloaded from Hugging Face and frozen), 4 GPUs
 torchrun --nproc_per_node=4 -m firepfn.train --config stage1 --out runs/stage1
 # stage 2: context-bucket schedule up to 32768 context rows, 8 GPUs
@@ -161,7 +161,7 @@ hyperparameters.
 ## Evaluation
 
 ```bash
-pip install "fire-pfn[eval] @ git+https://github.com/LUH-AI/FirePFN"
+pip install "FirePFN[eval] @ git+https://github.com/LUH-AI/FirePFN"
 pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=tabarena"
 pip install "bencheval @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=bencheval"
 

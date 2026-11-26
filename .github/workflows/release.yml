@@ -1,7 +1,7 @@
-# Publishes fire-pfn to PyPI via Trusted Publishing (OIDC, no API token stored in the repo).
+# Publishes FirePFN to PyPI via Trusted Publishing (OIDC, no API token stored in the repo).
 #
 # One-time setup:
-#   1. On PyPI (and TestPyPI) add a trusted publisher for project "fire-pfn":
+#   1. On PyPI (and TestPyPI) add a trusted publisher for project "FirePFN":
 #        owner: LUH-AI   repository: FirePFN   workflow: release.yml
 #        environment: pypi   (TestPyPI: testpypi)
 #   2. In the GitHub repo settings create the environments "pypi" and "testpypi"

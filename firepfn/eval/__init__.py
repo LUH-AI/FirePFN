@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025-2026, the FirePFN authors.
-"""Evaluation of FirePFN as in the paper (install with ``pip install "fire-pfn[eval]"``).
+"""Evaluation of FirePFN as in the paper (install with ``pip install "FirePFN[eval]"``).
 
 * :mod:`firepfn.eval.tabarena` -- TabArena classification tasks (official splits and metrics);
 * :mod:`firepfn.eval.runtime` -- fit + predict time and peak GPU memory against the number of
