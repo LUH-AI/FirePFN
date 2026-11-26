@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2025-2026, the FirePFN authors.
+"""Tests of FirePFNClassifier.
+
+The first group runs everywhere (CPU, no weights). The tests marked ``gpu`` fit the released model
+and are skipped unless a CUDA GPU, mamba-ssm and the checkpoint (downloaded from the Hugging Face
+Hub, or ``FIREPFN_MODEL_PATH``) are available.
+"""
+import importlib.util
+import sys
+import types
+
+import numpy as np
+import pandas as pd
+import pytest
+import torch
+from sklearn.base import clone
+from sklearn.datasets import load_breast_cancer, load_wine
+from sklearn.exceptions import NotFittedError
+from sklearn.model_selection import train_test_split
+
+from firepfn import FirePFNClassifier
+from firepfn import loading
+
+
+# --------------------------------------------------------------------------------------------- #
+#  CPU: no model weights needed
+# --------------------------------------------------------------------------------------------- #
+
+def test_default_model_path_uses_env_override(monkeypatch, tmp_path):
+    ckpt = tmp_path / "local.ckpt"
+    monkeypatch.setenv("FIREPFN_MODEL_PATH", str(ckpt))
+    assert loading.default_model_path() == str(ckpt)
+
+
+def test_default_model_path_downloads_pinned_release(monkeypatch):
+    calls = []
+
+    def fake_download(repo_id, filename, revision):
+        calls.append((repo_id, filename, revision))
+        return "/cache/fire-pfn.ckpt"
+
+    monkeypatch.delenv("FIREPFN_MODEL_PATH", raising=False)
+    monkeypatch.setitem(sys.modules, "huggingface_hub",
+                        types.SimpleNamespace(hf_hub_download=fake_download))
+    assert loading.default_model_path() == "/cache/fire-pfn.ckpt"
+    assert calls == [("LUHAI/FirePFN", "fire-pfn.ckpt", loading.HF_REVISION)]
+    assert loading.HF_REVISION, "the release download should be pinned to a Hub commit"
+
+
+def test_model_path_none_survives_clone():
+    clf = FirePFNClassifier(n_estimators=3)
+    params = clone(clf).get_params()
+    assert params["model_path"] is None
+    assert params["n_estimators"] == 3
+
+
+def test_predict_before_fit_raises():
+    with pytest.raises(NotFittedError):
+        FirePFNClassifier().predict_proba(np.zeros((2, 3)))
+
+
+# --------------------------------------------------------------------------------------------- #
+#  GPU: the released model
+# --------------------------------------------------------------------------------------------- #
+
+_HAS_KERNELS = torch.cuda.is_available() and importlib.util.find_spec("mamba_ssm") is not None
+
+
+def gpu(test):
+    """Mark a test as needing the GPU model; skipped without CUDA / mamba-ssm."""
+    test = pytest.mark.skipif(not _HAS_KERNELS, reason="needs a CUDA GPU and mamba-ssm")(test)
+    return pytest.mark.gpu(test)
+
+
+@pytest.fixture(scope="module")
+def model_path():
+    try:
+        return loading.default_model_path()
+    except Exception as e:  # no internet / Hub unreachable
+        pytest.skip(f"FirePFN checkpoint not available: {e}")
+
+
+def _check_proba(proba, n_rows, n_classes):
+    assert proba.shape == (n_rows, n_classes)
+    assert np.isfinite(proba).all()
+    assert (proba >= 0).all()
+    np.testing.assert_allclose(proba.sum(axis=1), 1.0, atol=1e-4)
+
+
+@gpu
+def test_binary_breast_cancer(model_path):
+    X, y = load_breast_cancer(return_X_y=True)
+    X_tr, X_te, y_tr, y_te = train_test_split(X, y, random_state=0, stratify=y)
+    clf = FirePFNClassifier(model_path=model_path).fit(X_tr, y_tr)
+
+    proba = clf.predict_proba(X_te)
+    _check_proba(proba, len(X_te), 2)
+    np.testing.assert_array_equal(clf.predict(X_te), clf.classes_[proba.argmax(axis=1)])
+    assert clf.score(X_te, y_te) > 0.9
+
+
+@gpu
+def test_multiclass_with_string_labels(model_path):
+    X, y = load_wine(return_X_y=True)
+    names = np.array(["barolo", "grignolino", "barbera"])[y]
+    X_tr, X_te, y_tr, y_te = train_test_split(X, names, random_state=0, stratify=names)
+    clf = FirePFNClassifier(model_path=model_path, n_estimators=1).fit(X_tr, y_tr)
+
+    assert list(clf.classes_) == sorted(set(names))
+    _check_proba(clf.predict_proba(X_te), len(X_te), 3)
+    assert set(clf.predict(X_te)) <= set(names)
+    assert clf.score(X_te, y_te) > 0.85
+
+
+@gpu
+def test_missing_values(model_path):
+    X, y = load_breast_cancer(return_X_y=True)
+    rng = np.random.default_rng(0)
+    X = X.copy()
+    X[rng.random(X.shape) < 0.1] = np.nan
+    X_tr, X_te, y_tr, y_te = train_test_split(X, y, random_state=0, stratify=y)
+    clf = FirePFNClassifier(model_path=model_path, n_estimators=1).fit(X_tr, y_tr)
+
+    _check_proba(clf.predict_proba(X_te), len(X_te), 2)
+    assert clf.score(X_te, y_te) > 0.85
+
+
+@gpu
+def test_same_seed_same_predictions(model_path):
+    X, y = load_breast_cancer(return_X_y=True)
+    X_tr, X_te, y_tr, _ = train_test_split(X, y, random_state=0, stratify=y)
+    p1 = FirePFNClassifier(model_path=model_path, random_state=7).fit(X_tr, y_tr).predict_proba(X_te)
+    p2 = FirePFNClassifier(model_path=model_path, random_state=7).fit(X_tr, y_tr).predict_proba(X_te)
+    np.testing.assert_allclose(p1, p2, atol=1e-5)
+
+
+def _blobs(n_classes, n=900, n_features=6, seed=0):
+    rng = np.random.default_rng(seed)
+    centers = rng.normal(scale=4.0, size=(n_classes, n_features))
+    y = rng.integers(0, n_classes, size=n)
+    return centers[y] + rng.normal(size=(n, n_features)), y
+
+
+@gpu
+@pytest.mark.parametrize("strategy", ["tree", "ecoc", "ovr"])
+def test_more_than_ten_classes(model_path, strategy):
+    X, y = _blobs(15)
+    X_tr, X_te, y_tr, y_te = train_test_split(X, y, random_state=0, stratify=y)
+    clf = FirePFNClassifier(model_path=model_path, n_estimators=1,
+                            many_class_strategy=strategy).fit(X_tr, y_tr)
+
+    _check_proba(clf.predict_proba(X_te), len(X_te), 15)
+    assert clf.score(X_te, y_te) > 0.8
+
+
+@gpu
+def test_many_class_strategy_error(model_path):
+    X, y = _blobs(15)
+    with pytest.raises(ValueError, match="classes"):
+        FirePFNClassifier(model_path=model_path, many_class_strategy="error").fit(X, y)
+
+
+@gpu
+def test_max_context_rows_subsamples(model_path):
+    X, y = _blobs(3, n=1200)
+    clf = FirePFNClassifier(model_path=model_path, n_estimators=1, max_context_rows=300).fit(X, y)
+    _check_proba(clf.predict_proba(X[:50]), 50, 3)
+    assert clf.score(X, y) > 0.9
+
+
+@gpu
+def test_dataframe_wrapper(model_path):
+    from firepfn.encoding import make_dataframe_classifier
+
+    rng = np.random.default_rng(0)
+    n = 600
+    color = rng.choice(["red", "green", "blue"], size=n)
+    num = rng.normal(size=n)
+    y = ((color == "red") ^ (num > 0)).astype(int)
+    df = pd.DataFrame({"color": color, "num": num})
+    df.loc[::17, "color"] = None
+    df_tr, df_te, y_tr, y_te = train_test_split(df, y, random_state=0, stratify=y)
+
+    clf = make_dataframe_classifier(FirePFNClassifier(model_path=model_path, n_estimators=1))
+    clf.fit(df_tr, y_tr)
+    _check_proba(clf.predict_proba(df_te), len(df_te), 2)
+    assert clf.score(df_te, y_te) > 0.8

@@ -9,8 +9,16 @@ repeat), so larger sizes were not attempted; they are marked as a timeout at the
 next size of the sweep.
 - Speedup = time(baseline) / time(FirePFN), time = fit + predict (total_time):
   > 1 means FirePFN is faster.
-- GPU memory = peak GPU memory (peak_gpu_mem_gb). Tree models ran on CPU
-  (0 GB) and are therefore not in that plot.
+- Runtime = absolute end-to-end time (total_time) of FirePFN and the foundation models, at
+  every size that was run (FirePFN's large-scale runs beyond the baselines included).
+  Vertical lines mark where FirePFN switches regime (first run with the flag set in
+  runtime/fire-pfn.csv, see firepfn.eval.runtime): the streaming context path (streaming;
+  without that column: contexts longer than stream_infer.stream_ctx_rows()), the encoder's
+  recompute path when its full token buffer no longer fits on the GPU (token_recompute) and
+  host-memory offloading of the context buffer (host_offload).
+- GPU memory = peak GPU memory (peak_gpu_mem_gb), at every size that was run, with the same
+  regime lines as the runtime plot. Tree models ran on CPU (0 GB) and are therefore not in
+  that plot. With host offload, the context buffer in host memory is not included.
 Models that subsample their context (column context_cap_rows: LightPFN 20K,
 Seldon Mini 200K) are not shown beyond that size.
 Failed runs (STOP_MARKERS) are marked at the size of the first failure, at the
@@ -19,7 +27,9 @@ diamond = timeout (incl. the size after an over-budget run), triangle = error.
 Older model versions (plot_pareto.HOLLOW) are drawn with hollow markers.
 
 Output (figures/scaling/, each as .pdf and .png): runtime_speedup_synthetic[_<f>feat],
-gpu_memory_synthetic[_<f>feat] (no suffix for MAIN_FEATURES)
+runtime_synthetic[_<f>feat][_log], gpu_memory_synthetic[_<f>feat][_log]: runtime and GPU memory
+from X_MIN (10K) rows on, with log x and linear y axes, and with _log at every size on log-log
+axes (no suffix for MAIN_FEATURES)
 """
 
 import numpy as np
@@ -65,8 +75,10 @@ MODELS = {  # model id: (display name, colour, marker)
     "XGBoost":          ("XGBoost",           MODEL_COLORS["XGBoost"],        "s"),
 }
 OURS_STYLE = (OURS_NAME, MODEL_COLORS["OURS"], "*")
-GPU_MODELS = {OURS_RT: OURS_STYLE,
-              **{m: v for m, v in MODELS.items() if v[2] == "o"}}  # FMs only (trees: CPU)
+ALL_MODELS = {OURS_RT: OURS_STYLE, **MODELS}
+FM_MODELS = {OURS_RT: OURS_STYLE,
+             **{m: v for m, v in MODELS.items() if v[2] == "o"}}  # foundation models only
+GPU_MODELS = FM_MODELS  # trees ran on CPU
 
 
 def load_runs():
@@ -101,6 +113,13 @@ def load(df, col, n_features):
     t = t.reindex(columns=[OURS_RT] + list(MODELS))  # models without any run -> NaN
     # sizes where FirePFN and at least one baseline were run
     return t[t[OURS_RT].notna() & t[list(MODELS)].notna().any(axis=1)]
+
+
+def load_all(df, col, n_features):
+    """Like load(), but every size any model was run at (not only those shared with FirePFN)."""
+    df = df[df.status.isin(VALID) & (df.n_features == n_features)]
+    t = df.pivot_table(index="n_train", columns="model", values=col)
+    return t.reindex(columns=list(ALL_MODELS))
 
 
 def cap_context(table, caps):
@@ -139,19 +158,40 @@ def draw_lines(ax, table, models, failed=None):
                 ax.plot(n_fail, y[-1], **style)
 
 
-def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None):
-    ax.set_xscale("log")
-    ax.set_yscale("log")
+def _rows_fmt(v, _=None):
+    """Tick label for a linear row axis: 0, 500K, 20M, 1.5M."""
+    if v == 0:
+        return "0"
+    if v >= 1e6:
+        return f"{v / 1e6:g}M"
+    return f"{v / 1e3:g}K"
+
+
+def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, linear_y=False):
+    """Axes, legend and saving. Log x; linear_y=True: linear y from 0 (ticks / fmt unused) and
+    x ticks as row counts (100K, 1M, ...), else log y with the given ticks."""
     lo, hi = table.index.min(), table.index.max()
     hi = max([hi] + [n for m, (n, _) in (failed or {}).items() if m in models])
-    ax.set_xlim(lo / 1.5, hi * 1.5)
     vals = table[list(models)].values
-    ylo, yhi = np.nanmin(vals) / 1.4, np.nanmax(vals) * 1.4
-    ax.set_ylim(ylo, yhi)
-    ax.set_yticks([t for t in ticks if ylo <= t <= yhi])
-    ax.set_yticklabels([fmt(t) for t in ax.get_yticks()])
+    if linear_y:
+        ax.set_xscale("log")
+        ax.set_xlim(lo / 1.25, hi * 1.5)
+        ax.set_xticks([t for t in [1e4, 1e5, 1e6, 1e7, 1e8, 1e9] if lo / 1.25 <= t <= hi * 1.5])
+        ax.xaxis.set_major_formatter(plt.FuncFormatter(_rows_fmt))
+        ax.set_ylim(0, np.nanmax(vals) * 1.06)
+        ax.yaxis.set_major_locator(plt.MaxNLocator(6, steps=[1, 2, 2.5, 5, 10]))
+        ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:g}"))
+    else:
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+        ax.set_xlim(lo / 1.5, hi * 1.5)
+        ylo, yhi = np.nanmin(vals) / 1.4, np.nanmax(vals) * 1.4
+        ax.set_ylim(ylo, yhi)
+        ax.set_yticks([t for t in ticks if ylo <= t <= yhi])
+        ax.set_yticklabels([fmt(t) for t in ax.get_yticks()])
+        ax.set_xticks([t for t in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9]
+                       if lo / 1.5 <= t <= hi * 1.5])
     ax.minorticks_off()
-    ax.set_xticks([t for t in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7] if lo / 1.5 <= t <= hi * 1.5])
     ax.set_xlabel("Number of training rows", color=INK, fontweight="bold")
     text, kw = sc(ylabel, bold=True, color=INK)
     ax.set_ylabel(text, **kw)
@@ -201,12 +241,68 @@ def plot_speedup(t, caps, suffix="", failed=None):
     return sp
 
 
-def plot_gpu(mem, suffix="", failed=None):
+def regime_starts(df, n_features):
+    """[(n_train, label)] where FirePFN changes its inference path in this sweep."""
+    from firepfn.model.stream_infer import stream_ctx_rows
+    ours = df[(df.model == OURS_RT) & (df.n_features == n_features) & df.status.isin(VALID)]
+    out = []
+    if "streaming" in ours:
+        on = ours.loc[ours.streaming.eq(True), "n_train"]
+        if len(on):
+            out.append((stream_ctx_rows(), "streaming"))  # the threshold itself, not the next run
+    else:
+        thr = stream_ctx_rows()  # default of the runs (not overridden in the benchmark)
+        if thr > 0 and (ours.n_train > thr).any():
+            out.append((thr, "streaming"))
+    for col, lab in [("token_recompute", "encoder recompute"), ("host_offload", "host offload")]:
+        if col in ours:
+            on = ours.loc[ours[col].eq(True), "n_train"]
+            if len(on):
+                out.append((on.min(), lab))
+    return out
+
+
+def draw_regimes(ax, regimes, side="left", top=False):
+    """Dotted vertical line per regime start, label rotated on the given side of it, at the
+    bottom (or top) of the axes."""
+    c = MODEL_COLORS["OURS"]
+    for x, lab in regimes:
+        ax.axvline(x, color=c, lw=1.0, ls=(0, (1, 2)), alpha=0.8, zorder=2)
+        ax.annotate(lab, (x, 0.98 if top else 0.02), xycoords=ax.get_xaxis_transform(),
+                    rotation=90, xytext=(-2 if side == "left" else 2, 0),
+                    textcoords="offset points", ha="right" if side == "left" else "left",
+                    va="top" if top else "bottom", color=c,
+                    fontsize=10, style="italic", zorder=7,
+                    bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.85))
+
+
+X_MIN = 10_000  # main runtime / GPU-memory figures start here (log x, linear y)
+
+
+def _plot_scaling(table, models, ylabel, ticks, fmt, name, failed, regimes, full_log):
+    """Main figure (full_log=False): sizes >= X_MIN, log x, linear y, regime labels at the top.
+    full_log=True: every size, log-log (file suffix _log)."""
+    if not full_log:
+        table = table[table.index >= X_MIN]
     fig, ax = plt.subplots(figsize=(5.5, 5.0))
-    draw_lines(ax, mem, GPU_MODELS, failed)
-    finish(fig, ax, mem, GPU_MODELS, "Peak GPU memory (GB)",
-           [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500], lambda v: f"{v:g}",
-           f"gpu_memory_synthetic{suffix}", failed)
+    draw_regimes(ax, regimes, side="right" if not full_log else "left", top=not full_log)
+    draw_lines(ax, table, models, failed)
+    finish(fig, ax, table, models, ylabel, ticks, fmt, name + ("_log" if full_log else ""),
+           failed, linear_y=not full_log)
+
+
+def plot_runtime(t, caps, suffix="", failed=None, regimes=(), full_log=False):
+    rt = cap_context(t, caps)
+    _plot_scaling(rt, FM_MODELS, "End-to-end time (s)", [10.0 ** k for k in range(-3, 6)],
+                  lambda v: f"$10^{{{int(round(np.log10(v)))}}}$", f"runtime_synthetic{suffix}",
+                  failed, regimes, full_log)
+    return rt[list(FM_MODELS)]
+
+
+def plot_gpu(mem, suffix="", failed=None, regimes=(), full_log=False):
+    _plot_scaling(mem, GPU_MODELS, "Peak GPU memory (GB)",
+                  [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500], lambda v: f"{v:g}",
+                  f"gpu_memory_synthetic{suffix}", failed, regimes, full_log)
 
 
 def main():
@@ -219,8 +315,14 @@ def main():
         print(f"\n=== {nf} features: speedup of {OURS_NAME} ({OURS_RT}) "
               f"= time(model) / time({OURS_NAME}):")
         print(sp.round(2).to_string())
-        mem = cap_context(load(df, "peak_gpu_mem_gb", nf), caps)
-        plot_gpu(mem, suffix, failed)
+        regimes = regime_starts(df, nf)
+        rt = plot_runtime(load_all(df, "total_time", nf), caps, suffix, failed, regimes)
+        plot_runtime(load_all(df, "total_time", nf), caps, suffix, failed, regimes, full_log=True)
+        print(f"\n=== {nf} features: end-to-end time (s):")
+        print(rt.round(3).to_string())
+        mem = cap_context(load_all(df, "peak_gpu_mem_gb", nf), caps)[list(GPU_MODELS)]
+        plot_gpu(mem, suffix, failed, regimes)
+        plot_gpu(mem, suffix, failed, regimes, full_log=True)
         print(f"\n=== {nf} features: peak GPU memory (GB):")
         print(mem[list(GPU_MODELS)].round(2).to_string())
 

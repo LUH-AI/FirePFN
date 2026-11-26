@@ -90,6 +90,32 @@ class phase:
         return False
 
 
+# Which streaming paths the context-cache builds since the last reset_path_stats() took (read by
+# the runtime benchmark, firepfn.eval.runtime): any_stream = the streaming path ran at all,
+# token_recompute = the encoder could not keep its full token buffer and recomputed per summary
+# pass (KumoTableEncoder.encode_context_stream), host_offload = the context buffer was kept in
+# host memory (host_buffer_gib: its size).
+_PATH_STATS = {}
+
+
+def reset_path_stats():
+    _PATH_STATS.clear()
+    _PATH_STATS.update(any_stream=False, token_recompute=False, host_offload=False,
+                       host_buffer_gib=float("nan"))
+
+
+def path_stats() -> dict:
+    return dict(_PATH_STATS)
+
+
+def _note_path(**flags):
+    if not _PATH_STATS:
+        reset_path_stats()
+    _PATH_STATS["any_stream"] = True
+    for k, v in flags.items():
+        _PATH_STATS[k] = (_PATH_STATS[k] or v) if isinstance(v, bool) else v
+
+
 def token_buffer_fits(nbytes: int) -> bool:
     """Whether the streaming context path can afford the encoder's full token buffer (nbytes)
     instead of recomputing it per summary pass. FIREPFN_STREAM_TOKEN_BUDGET_GB sets the budget
@@ -220,8 +246,10 @@ def context_buffer(shape, device):
         mode == "auto" and torch.device(device).type == "cuda"
         and nbytes + offload_margin_bytes() > _free_gpu_bytes())
     if host:
+        _note_path(host_offload=True, host_buffer_gib=round(nbytes / 2**30, 1))
         with phase(f"host context buffer ({nbytes / 2**30:.1f} GiB)"):
             return HostBuffer(shape, device)
+    _note_path()
     return torch.empty(shape, device=device, dtype=torch.float32)
 
 

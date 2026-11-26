@@ -368,6 +368,7 @@ class FirePFN(nn.Module):
                     write(s, min(N, s + step), rows[:, s:s + step])
                 del rows
         else:
+            stream_infer._note_path(token_recompute=True)
             enc_cache = enc.encode_context_stream(
                 x_bf, y, write, num_columns=num_columns, pre=pre,
                 chunk_elems=stream_infer.stream_chunk_elems(), summary_rows=stream_infer.stream_summary_rows())

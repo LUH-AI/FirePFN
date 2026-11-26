@@ -196,7 +196,12 @@ otherwise the released checkpoint with the default settings above. The runtime r
 with this package (`python -m firepfn.eval.runtime`, released checkpoint) with `n_estimators=1`
 and without the context cap. In `results/runtime/fire-pfn.csv`, `host_offload` marks the rows that
 kept the context buffer in host memory (64M rows and up), and `host_buffer_gib` gives that buffer's
-size; their `peak_gpu_mem_gb` does not include it. The 128M row is marked `over_budget` (fit +
+size; their `peak_gpu_mem_gb` does not include it. `streaming` marks the rows encoded by the
+streaming context path (more than 262,144 rows), and `token_recompute` the rows where the encoder's
+full token buffer no longer fit on the GPU, so the encoder recomputed its column summaries in extra
+passes over the context (16M rows and up at 20 features, 4M and up at 200 / 500 features; markedly
+slower per row). These two columns were added after the runs, from the code's thresholds and the
+drop in peak GPU memory; `python -m firepfn.eval.runtime` now records all four itself. The 128M row is marked `over_budget` (fit +
 predict above 30 minutes), a valid measurement.
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with

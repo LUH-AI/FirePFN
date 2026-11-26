@@ -59,3 +59,4 @@ select = ["E9", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["gpu: needs a CUDA GPU, mamba-ssm and the released checkpoint (skipped otherwise)"]

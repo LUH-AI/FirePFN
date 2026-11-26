@@ -18,7 +18,12 @@ longer than ``--max-seconds``, larger sizes are skipped.
 ``status`` per row: ``ok``; ``oom`` / ``error`` (message in ``error``); ``timeout`` (the per-size
 process was killed, no message); ``exit<code>``; ``over_budget`` -- a valid measurement (times,
 memory and AUC filled in) that took longer than ``--max-seconds``, so it is the last size tried.
-Treat ``ok`` and ``over_budget`` rows as measurements. The paper's grid:
+Treat ``ok`` and ``over_budget`` rows as measurements. Which context-encoding path the timed
+runs took (firepfn.model.stream_infer): ``streaming`` (context longer than
+FIREPFN_STREAM_CTX_ROWS), ``token_recompute`` (the encoder's full token buffer did not fit on the
+GPU, so every column summary was recomputed in its own pass over the context -- markedly slower
+per row), ``host_offload`` / ``host_buffer_gib`` (context buffer kept in host memory; not in
+``peak_gpu_mem_gb``). The paper's grid:
 
     for F in 20 200 500; do
       python -m firepfn.eval.runtime --n-features $F --output results/runtime/f${F}_mine.csv
@@ -65,6 +70,7 @@ def _worker(q, model_name, model_kwargs, n_train, a):
     from sklearn.metrics import roc_auc_score
 
     from firepfn.eval.tabarena import make_model
+    from firepfn.model import stream_infer
 
     row = {"model": model_name, "n_train": n_train, "status": "ok"}
     try:
@@ -82,6 +88,7 @@ def _worker(q, model_name, model_kwargs, n_train, a):
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats()
+        stream_infer.reset_path_stats()   # inference path of the timed runs only
         fits, preds = [], []
         while len(fits) < a["max_repeats"]:
             m = make_model(model_kwargs)
@@ -108,6 +115,9 @@ def _worker(q, model_name, model_kwargs, n_train, a):
             peak_gpu_mem_gb=(torch.cuda.max_memory_allocated() / 2**30
                              if torch.cuda.is_available() else np.nan),
             hardware=torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu")
+        st = stream_infer.path_stats()  # which context-encoding path FirePFN took
+        row.update(streaming=st["any_stream"], token_recompute=st["token_recompute"],
+                   host_offload=st["host_offload"], host_buffer_gib=st["host_buffer_gib"])
     except Exception as e:  # noqa: BLE001 -- recorded; decides the cutoff
         msg = str(e).splitlines()[0][:300] if str(e) else type(e).__name__
         row["status"] = "oom" if "out of memory" in msg.lower() else "error"

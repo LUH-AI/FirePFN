@@ -26,7 +26,7 @@ RELEASE_FORMAT = "firepfn-v1"
 # Released weights on the Hugging Face Hub (used when no model_path is given).
 HF_REPO_ID = "LUHAI/FirePFN"
 HF_FILENAME = "fire-pfn.ckpt"
-HF_REVISION = None  # pin a commit hash for reproducibility; None = main
+HF_REVISION = "30bb0e95b0b1eb19ba7b746b0951c6f0933be7b6"  # Hub commit of the release upload
 
 
 def default_model_path() -> str:
