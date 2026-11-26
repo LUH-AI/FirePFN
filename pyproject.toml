@@ -40,8 +40,33 @@ eval = [
     "bencheval",
 ]
 
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pandas>=2.0",  # tests use DataFrames
+]
+
 [project.urls]
 Repository = "https://github.com/LUH-AI/FirePFN"
+
+[tool.uv]
+# mamba-ssm 2.3.2 compiles its CUDA extension with -std=c++17, but torch >= 2.11 headers require
+# C++20; torch 2.10 also has prebuilt mamba-ssm wheels (cu12/cu13, x86_64/aarch64).
+constraint-dependencies = ["torch<2.11"]
+
+# PyPI's aarch64 torch 2.10 wheels are CPU-only; take CUDA 13 wheels from the PyTorch index there
+# (e.g. DGX Spark / GB10, GH200).
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" }]
+
+[tool.uv.extra-build-dependencies]
+# mamba-ssm's setup.py imports torch but does not declare it; build it against the runtime torch.
+mamba-ssm = [{ requirement = "torch", match-runtime = true }, "ninja", "packaging"]
 
 [tool.setuptools.dynamic]
 version = { attr = "firepfn.__version__" }
