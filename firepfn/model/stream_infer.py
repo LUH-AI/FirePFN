@@ -367,6 +367,47 @@ def hydra2_stream(m, src, buf, seg):
 #  Row linear attention (global sums only)
 # ---------------------------------------------------------------------- #
 
+_INT_MAX = 2**31 - 1
+
+
+@torch.no_grad()
+def median_all(x, chunk=2**28):
+    """x.median() (the lower median of all elements, NaN if any is NaN) for any size. torch's median
+    sorts, which refuses more than INT_MAX elements (row linear attention: B * H * L values, i.e.
+    above ~268M context rows with 8 heads); larger inputs use an exact radix select over the float32
+    bit patterns, in chunks of `chunk` elements: 4 passes of 8-bit histograms find the k-th smallest
+    key. Same value as torch's median (up to the sign of a zero median)."""
+    if x.numel() <= _INT_MAX:
+        return x.median()
+    flat = x.reshape(-1)
+    if bool(torch.isnan(flat).any()):
+        return flat.new_tensor(float("nan"))
+    n = flat.numel()
+    k = (n - 1) // 2                          # 0-based rank of the lower median
+
+    def keys(t):                              # float32 -> int64 in [0, 2^32), same order
+        i = t.float().view(torch.int32)
+        i = torch.where(i < 0, i ^ 0x7FFFFFFF, i)
+        return i.to(torch.int64) + 2**31
+
+    prefix = 0
+    for p in range(4):
+        shift = 24 - 8 * p
+        hist = torch.zeros(256, dtype=torch.int64, device=flat.device)
+        for s in range(0, n, chunk):
+            key = keys(flat[s:s + chunk])
+            if p:
+                key = key[(key >> (shift + 8)) == prefix]
+            hist += torch.bincount((key >> shift) & 255, minlength=256)
+        cum = hist.cumsum(0)
+        b = int(torch.searchsorted(cum, torch.tensor([k + 1], device=cum.device))[0])
+        k -= int(cum[b - 1]) if b else 0
+        prefix = prefix * 256 + b
+    i = torch.tensor([prefix - 2**31], dtype=torch.int64).to(torch.int32)
+    i = torch.where(i < 0, i ^ 0x7FFFFFFF, i)
+    return i.view(torch.float32)[0].to(flat.device).to(x.dtype)
+
+
 @torch.no_grad()
 def linattn_stream(m, src, buf, seg):
     """RowLinearAttentionBranch._forward_segmented with src input and in-place accumulation."""
@@ -385,7 +426,7 @@ def linattn_stream(m, src, buf, seg):
     if m.eps_z_rel is not None:
         z_all = torch.cat([(m._qkvg(src(s, min(L, s + seg)), need_kv=False)[0] * K_sum).sum(-1, keepdim=True)
                            for s in range(0, L, seg)], dim=2)
-        z_floor = m.eps_z_rel * z_all.float().median()
+        z_floor = m.eps_z_rel * median_all(z_all.float())
         del z_all
     else:
         z_floor = m.eps_z
