@@ -232,6 +232,7 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
     fig, axes = plt.subplots(2, len(widths), figsize=(5 * len(widths), 8.6), sharex=True,
                              facecolor=SURFACE, squeeze=False)
     placed = {(i, j): [] for i in range(2) for j in range(len(widths))}
+    x_max = max(2.4e7, 1.5 * d.loc[d["status"].isin(MEASURED), "n_train"].max())
     for j, F in enumerate(widths):
         for i, metric in enumerate(["total_time", "peak_gpu_mem_gb"]):
             ax = axes[i, j]
@@ -280,10 +281,10 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
                 if j == 0:
                     ax.set_ylabel("peak GPU memory (GB)")
                 ax.set_xlabel("context (training) rows")
-            ax.xaxis.set_major_locator(FixedLocator([1e2, 1e3, 1e4, 1e5, 1e6, 1e7]))
+            ax.xaxis.set_major_locator(FixedLocator([10.0 ** k for k in range(2, 10) if 10.0 ** k <= x_max]))
             ax.xaxis.set_major_formatter(FuncFormatter(_fmt_rows))
             ax.xaxis.set_minor_locator(NullLocator())
-            ax.set_xlim(80, 2.4e7)
+            ax.set_xlim(80, x_max)
             _style_axes(ax)
     handles, labels = [], []
     for ax in axes[0]:
