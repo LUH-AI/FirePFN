@@ -25,6 +25,7 @@ results match them up to kernel nondeterminism.
 from __future__ import annotations
 
 import os
+import warnings
 
 import torch
 import torch.nn.functional as F
@@ -140,23 +141,45 @@ class HostBuffer:
     to the device buffer (fp32 in, fp32 out, same arithmetic on the device).
 
     The memory is pinned with cudaHostRegister instead of torch's pinned allocator, which rounds
-    a block up to the next power of two (a 366 GiB buffer would take 512 GiB). Set
-    FIREPFN_STREAM_OFFLOAD_PIN=0 to keep it pageable (slower copies)."""
+    a block up to the next power of two (a 366 GiB buffer would take 512 GiB). The driver
+    rejects a single registration above 512 GiB, so the buffer is registered in pieces of at
+    most FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB (default 256) GiB; if any piece fails, it stays
+    pageable. Set FIREPFN_STREAM_OFFLOAD_PIN=0 to keep it pageable (slower copies)."""
 
     def __init__(self, shape, device, dtype=torch.float32):
         self.host = torch.empty(shape, dtype=dtype)
         self.device = torch.device(device)
         self.dtype = dtype
         self.shape = self.host.shape
-        self._registered = False
+        self._regions = []  # base pointers of the registered pieces
         if os.environ.get("FIREPFN_STREAM_OFFLOAD_PIN", "1") != "0" and self.host.numel() > 0:
-            nbytes = self.host.numel() * self.host.element_size()
-            err = torch.cuda.cudart().cudaHostRegister(self.host.data_ptr(), nbytes, 0)
-            self._registered = int(err) == 0  # cudaSuccess; otherwise stay pageable
+            self._register()
+
+    def _register(self):
+        cudart = torch.cuda.cudart()
+        base = self.host.data_ptr()
+        nbytes = self.host.numel() * self.host.element_size()
+        chunk_gb = float(os.environ.get("FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB", "256"))
+        chunk = max(2**21, int(chunk_gb * 2**30) // 2**21 * 2**21)  # multiple of 2 MiB
+        for off in range(0, nbytes, chunk):
+            err = cudart.cudaHostRegister(base + off, min(chunk, nbytes - off), 0)
+            if int(err) != 0:  # not cudaSuccess: undo, clear the error, stay pageable
+                _clear_cuda_error()
+                self._unregister()
+                warnings.warn(f"FirePFN: could not pin the {nbytes / 2**30:.1f} GiB host context "
+                              f"buffer ({err}); using pageable memory (slower copies)")
+                return
+            self._regions.append(base + off)
+
+    def _unregister(self):
+        cudart = torch.cuda.cudart()
+        for ptr in self._regions:
+            cudart.cudaHostUnregister(ptr)
+        self._regions = []
 
     @property
     def pinned(self) -> bool:
-        return self._registered
+        return bool(self._regions)
 
     def __getitem__(self, key):
         return self.host[key].to(self.device)
@@ -165,12 +188,25 @@ class HostBuffer:
         self.host[key].copy_(value)
 
     def __del__(self):
-        if getattr(self, "_registered", False):
+        if getattr(self, "_regions", None):
             try:
-                torch.cuda.cudart().cudaHostUnregister(self.host.data_ptr())
+                self._unregister()
             except Exception:
                 pass
-            self._registered = False
+
+
+def _clear_cuda_error():
+    """Reset the runtime's last-error state after a failed cudaHostRegister, which would
+    otherwise be reported by the next, unrelated CUDA call."""
+    fn = getattr(torch.cuda.cudart(), "cudaGetLastError", None)
+    if fn is not None:
+        fn()
+        return
+    import ctypes
+    try:
+        ctypes.CDLL("libcudart.so.12").cudaGetLastError()
+    except OSError:
+        pass
 
 
 def context_buffer(shape, device):

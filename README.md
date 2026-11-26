@@ -70,9 +70,10 @@ predictions are the same as without streaming up to float summation order. Its G
 with a single buffer of 4 KiB per context row: one ensemble member, at 20 features, reaches about
 242 GB at 56M rows. When that buffer, plus 40 GiB of working memory, does not fit into the GPU
 memory still free, FirePFN keeps it in page-locked host memory instead and copies one block of rows
-to the GPU at a time. The predictions are bit-identical, and the run is about 25% slower. On one
-B300 at 20 features, this happens from about 58M rows on, and 64M rows then take 968 s at 30 GB of
-GPU memory. The host needs the buffer's size in free RAM, for example 244 GiB at 64M rows. Wider
+to the GPU at a time. The predictions are bit-identical, and the run is about 25-30% slower. On one
+B300 at 20 features, this happens from about 58M rows on: 64M / 96M / 100M / 128M rows then take
+968 / 1449 / 1512 / 1934 s at 29 / 34 / 35 / 45 GB of GPU memory. The host needs the buffer's size
+in free RAM: 244 / 366 / 381 / 488 GiB at 64M / 96M / 100M / 128M rows. Wider
 tables, smaller or shared GPUs, and further ensemble members, whose buffers stay on the GPU for
 prediction, switch earlier.
 
@@ -84,6 +85,7 @@ Environment variables:
 | `FIREPFN_STREAM_OFFLOAD` | `auto` | `auto`: host memory only when needed; `1`: always (in streaming mode); `0`: never |
 | `FIREPFN_STREAM_OFFLOAD_MARGIN_GB` | `40` | GPU memory kept free for working memory in the `auto` decision |
 | `FIREPFN_STREAM_OFFLOAD_PIN` | `1` | `0`: keep the host buffer pageable (slower copies) |
+| `FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB` | `256` | page-lock the host buffer in pieces of at most this size (CUDA rejects one piece above 512 GiB) |
 | `FIREPFN_GPU_CAP_GB` | unset | act as if the GPU had this much memory (e.g. to test smaller cards) |
 
 ## Training
@@ -143,7 +145,7 @@ Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 | `results/talent/` | TALENT | 200 | 1 |
 | `results/beyondarena/` | BeyondArena (random, grouped and temporal splits) | 98 | up to 5 repeats x 3 folds |
 | `results/ramanbench/` | RamanBench | 21 | 3 folds |
-| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; FirePFN at 20 features up to 56M rows) | -- | -- |
+| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; FirePFN at 20 features up to 128M rows) | -- | -- |
 
 All raw results were obtained with single estimators only, for FirePFN and the baselines alike:
 FirePFN with `n_estimators=1` (one ensemble member, not the default of two), every
@@ -152,7 +154,10 @@ ensemble member instead of its package default, and CatBoost, XGBoost and Random
 fitted model each (no bagging or ensembling on top). The FirePFN rows are
 otherwise the released checkpoint with the default settings above. The runtime rows were measured
 with this package (`python -m firepfn.eval.runtime`, released checkpoint) with `n_estimators=1`
-and without the context cap.
+and without the context cap. In `results/runtime/fire-pfn.csv`, `host_offload` marks the rows that
+kept the context buffer in host memory (64M rows and up), and `host_buffer_gib` gives that buffer's
+size; their `peak_gpu_mem_gb` does not include it. The 128M row is marked `over_budget` (fit +
+predict above 30 minutes), a valid measurement.
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with
 RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The leaderboard

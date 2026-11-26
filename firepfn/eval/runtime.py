@@ -164,8 +164,8 @@ def main(argv=None):
     out.parent.mkdir(parents=True, exist_ok=True)
     df = pd.read_csv(out) if out.exists() else pd.DataFrame()
     done = set(df["n_train"]) if not df.empty else set()
-    stopped = not df.empty and bool(
-        ((df["status"] != "ok") | (df["total_time"].fillna(0) > args.max_seconds)).any())
+    total = df["total_time"].fillna(0) if "total_time" in df else 0  # absent if every row failed
+    stopped = not df.empty and bool(((df["status"] != "ok") | (total > args.max_seconds)).any())
 
     a = dict(n_test=args.n_test, n_features=args.n_features, n_classes=args.n_classes,
              max_repeats=args.max_repeats, repeat_budget=args.repeat_budget)

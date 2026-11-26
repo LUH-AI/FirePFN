@@ -233,6 +233,8 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
                              facecolor=SURFACE, squeeze=False)
     placed = {(i, j): [] for i in range(2) for j in range(len(widths))}
     x_max = max(2.4e7, 1.5 * d.loc[d["status"].isin(MEASURED), "n_train"].max())
+    if "host_offload" in d and d["host_offload"].eq(True).any():
+        x_max *= 2.5          # room for the host-memory label right of the offloaded sizes
     for j, F in enumerate(widths):
         for i, metric in enumerate(["total_time", "peak_gpu_mem_gb"]):
             ax = axes[i, j]
@@ -262,6 +264,14 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
                         k = int(np.argmax(drop)) + 1
                         ax.annotate("switches to\nlow-memory mode",
                                     (ok["n_train"].iloc[k], ok[metric].iloc[k]), xytext=(10, 105),
+                                    textcoords="offset points", ha="left", fontsize=7, color=color,
+                                    zorder=7, bbox=dict(boxstyle="square,pad=0.15", fc=SURFACE,
+                                                        ec="none", alpha=0.9),
+                                    arrowprops=dict(arrowstyle="-", color=color, lw=0.8))
+                    if "host_offload" in ok and ok["host_offload"].eq(True).any():
+                        # peak GPU memory excludes the context buffer once it is kept in host RAM
+                        ax.annotate("context buffer\nin host RAM",
+                                    (ok["n_train"].iloc[-1], ok[metric].iloc[-1]), xytext=(4, 28),
                                     textcoords="offset points", ha="left", fontsize=7, color=color,
                                     zorder=7, bbox=dict(boxstyle="square,pad=0.15", fc=SURFACE,
                                                         ec="none", alpha=0.9),
