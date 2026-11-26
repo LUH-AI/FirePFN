@@ -19,6 +19,17 @@ def test_version_and_public_api():
     assert firepfn.FirePFNClassifier is not None
 
 
+def test_estimators_are_sklearn_classifiers():
+    # Mixins must precede BaseEstimator, or scikit-learn >= 1.6 does not see a classifier
+    # (scorers like "roc_auc" then get the full proba matrix, cv=int does not stratify).
+    from sklearn.base import is_classifier
+
+    clf = firepfn.FirePFNClassifier()
+    assert is_classifier(clf)
+    assert is_classifier(make_dataframe_classifier(clf))
+    assert is_classifier(ClassDecomposition(LogisticRegression()))
+
+
 @pytest.mark.parametrize("strategy", ["ecoc", "ovr"])
 def test_class_decomposition_many_classes(strategy):
     rng = np.random.default_rng(0)

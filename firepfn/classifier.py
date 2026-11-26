@@ -37,7 +37,7 @@ def _member_batch_rows() -> int:
     return stream_ctx_rows() or 262144
 
 
-class FirePFNClassifier(BaseEstimator, ClassifierMixin):
+class FirePFNClassifier(ClassifierMixin, BaseEstimator):
     """FirePFN classifier.
 
     Parameters

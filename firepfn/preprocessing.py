@@ -73,7 +73,7 @@ def _stratified_rows(n_samples, y, max_rows, random_state):
     return idx
 
 
-class RandomFeatureSampler(BaseEstimator, TransformerMixin):
+class RandomFeatureSampler(TransformerMixin, BaseEstimator):
     """Random subset of at most max_features columns."""
 
     def __init__(self, max_features: int = 200, random_state: int = 0):
@@ -93,7 +93,7 @@ class RandomFeatureSampler(BaseEstimator, TransformerMixin):
         return np.asarray(X)[:, self.selected_cols_]
 
 
-class UnivariateFeatureSelector(BaseEstimator, TransformerMixin):
+class UnivariateFeatureSelector(TransformerMixin, BaseEstimator):
     """The max_features columns with the highest ANOVA F-score w.r.t. y (as SelectKBest(f_classif)).
 
     max_rows: score on at most this many stratified-random rows (None = all rows). NaNs are
@@ -130,7 +130,7 @@ class UnivariateFeatureSelector(BaseEstimator, TransformerMixin):
         return np.asarray(X)[:, self.selected_cols_]
 
 
-class ScoreFeatureSelector(BaseEstimator, TransformerMixin):
+class ScoreFeatureSelector(TransformerMixin, BaseEstimator):
     """The max_features columns with the highest 'mutual_info' (mutual_info_classif) or
     'extra_trees' (ExtraTreesClassifier impurity importance) score, computed on at most max_rows
     stratified-random rows. NaNs are mean-imputed for scoring only."""
@@ -177,7 +177,7 @@ class ScoreFeatureSelector(BaseEstimator, TransformerMixin):
         return np.asarray(X)[:, self.selected_cols_]
 
 
-class DataNormalizer(BaseEstimator, TransformerMixin):
+class DataNormalizer(TransformerMixin, BaseEstimator):
     """Standardize with the training mean/std, then clip to [-100, 100]."""
 
     def fit(self, X, y=None):
@@ -191,7 +191,7 @@ class DataNormalizer(BaseEstimator, TransformerMixin):
             (Xb - self.mean_[c]) / self.std_[c], -100.0, 100.0))
 
 
-class ConstantFeatureRemover(BaseEstimator, TransformerMixin):
+class ConstantFeatureRemover(TransformerMixin, BaseEstimator):
     """Drop columns that are constant (<= 1 unique value) in the training rows."""
 
     def fit(self, X, y=None):
@@ -211,7 +211,7 @@ class ConstantFeatureRemover(BaseEstimator, TransformerMixin):
         return np.asarray(X)[:, self.mask_]
 
 
-class OutlierClipper(BaseEstimator, TransformerMixin):
+class OutlierClipper(TransformerMixin, BaseEstimator):
     """Soft outlier clipping: bounds mean +- n_sigma * std from a first pass, recomputed on the
     inliers in a second pass; values beyond them are pulled back logarithmically."""
 
@@ -247,7 +247,7 @@ class OutlierClipper(BaseEstimator, TransformerMixin):
         return _blockwise(np.asarray(X, dtype=np.float32), clip)
 
 
-class FeatureCountScaler(BaseEstimator, TransformerMixin):
+class FeatureCountScaler(TransformerMixin, BaseEstimator):
     """Divide by n_features / max_features (the feature-count normalisation of training)."""
 
     def __init__(self, max_features: int = 200):

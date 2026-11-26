@@ -40,7 +40,7 @@ def _proba_columns(est, X, n):
     return out
 
 
-class ClassDecomposition(BaseEstimator, ClassifierMixin):
+class ClassDecomposition(ClassifierMixin, BaseEstimator):
     """K-class classifier from base problems with <= ``max_classes`` classes each.
 
     Parameters

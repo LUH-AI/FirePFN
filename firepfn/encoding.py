@@ -206,7 +206,7 @@ class _BinaryTargetEncoder:
         return out
 
 
-class OrdinalEncodedClassifier(BaseEstimator, ClassifierMixin):
+class OrdinalEncodedClassifier(ClassifierMixin, BaseEstimator):
     """Ordinal-encode the non-numeric columns of a DataFrame, then fit / predict `estimator`.
 
     `classes_` holds the original labels in `predict_proba` column order.
@@ -245,7 +245,7 @@ class OrdinalEncodedClassifier(BaseEstimator, ClassifierMixin):
         return self.estimator_.predict_proba(self._transform(X))
 
 
-class TargetEncodedClassifier(BaseEstimator, ClassifierMixin):
+class TargetEncodedClassifier(ClassifierMixin, BaseEstimator):
     """Target-encode high-cardinality categorical columns, then fit / predict `estimator`.
 
     Non-numeric columns with more than `min_levels` distinct training values are dropped and

@@ -71,6 +71,11 @@ clf.fit(X_train, y_train)
 proba = clf.predict_proba(X_test)
 ```
 
+A walk-through (binary and multiclass tasks, missing values, DataFrames with categorical columns,
+more than 10 classes, cross-validation, options) is in
+[examples/firepfn_classifier.ipynb](examples/firepfn_classifier.ipynb), also as a plain script:
+`python examples/firepfn_classifier.py`.
+
 The weights are hosted at [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN) and
 cached by `huggingface_hub` after the first download. Pass `model_path=...` (or set
 `FIREPFN_MODEL_PATH`) to use a local checkpoint instead.
