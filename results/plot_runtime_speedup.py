@@ -23,12 +23,13 @@ Models that subsample their context (column context_cap_rows: LightPFN 20K,
 Seldon Mini 200K) are not shown beyond that size.
 Failed runs (STOP_MARKERS) are marked at the size of the first failure, at the
 height of the last successful point (dotted connector): cross = out of GPU memory,
-diamond = timeout (incl. the size after an over-budget run), triangle = error.
+diamond = timeout, triangle = error. An over-budget run (completed, but over the time
+budget) gets the diamond on its own, last, marker.
 Older model versions (plot_pareto.HOLLOW) are drawn with hollow markers.
 
 Output (figures/scaling/, each as .pdf and .png): runtime_speedup_synthetic[_<f>feat],
 runtime_synthetic[_<f>feat][_log], gpu_memory_synthetic[_<f>feat][_log]: runtime and GPU memory
-from X_MIN (10K) rows on, with log x and linear y axes, and with _log at every size on log-log
+from X_MIN (10K) rows on, on log-log axes, and with _log at every size on log-log
 axes (no suffix for MAIN_FEATURES)
 """
 
@@ -94,14 +95,11 @@ def load_caps(df):
 
 def load_failures(df, n_features):
     """First run per model that ended the scaling sweep (status in STOP_MARKERS):
-    {model: (n_train, status)}. An over-budget run counts as a timeout at the next
-    size of the sweep (which was not attempted)."""
+    {model: (n_train, status)}. An over-budget run counts as a timeout at its own size
+    (it has a measurement, so the diamond sits on the last marker)."""
     df = df[df.n_features == n_features]
-    sizes = np.sort(df.n_train.unique())
     over = df[df.status == "over_budget"].copy()
-    nxt = np.searchsorted(sizes, over.n_train, side="right")
-    over = over[nxt < len(sizes)]  # over budget at the largest size: nothing skipped
-    over["n_train"], over["status"] = sizes[nxt[nxt < len(sizes)]], "timeout"
+    over["status"] = "timeout"
     fail = pd.concat([df[df.status.isin(list(STOP_MARKERS))], over])
     first = fail.sort_values("n_train").drop_duplicates("model")
     return {m: (n, st) for m, n, st in zip(first.model, first.n_train, first.status)}
@@ -156,6 +154,8 @@ def draw_lines(ax, table, models, failed=None):
                 ax.plot([x[-1], n_fail], [y[-1], y[-1]], color=color, lw=1.2, ls=":",
                         alpha=alpha["line"], zorder=kw["zorder"])
                 ax.plot(n_fail, y[-1], **style)
+            elif n_fail == x.max():  # over budget at the last measured size
+                ax.plot(x[-1], y[-1], **style)
 
 
 def _rows_fmt(v, _=None):
@@ -167,7 +167,8 @@ def _rows_fmt(v, _=None):
     return f"{v / 1e3:g}K"
 
 
-def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, linear_y=False):
+def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, linear_y=False,
+           rows_x=False):
     """Axes, legend and saving. Log x; linear_y=True: linear y from 0 (ticks / fmt unused) and
     x ticks as row counts (100K, 1M, ...), else log y with the given ticks."""
     lo, hi = table.index.min(), table.index.max()
@@ -191,6 +192,8 @@ def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, li
         ax.set_yticklabels([fmt(t) for t in ax.get_yticks()])
         ax.set_xticks([t for t in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9]
                        if lo / 1.5 <= t <= hi * 1.5])
+        if rows_x:  # x ticks as row counts (10K, 1M, ...)
+            ax.xaxis.set_major_formatter(plt.FuncFormatter(_rows_fmt))
     ax.minorticks_off()
     ax.set_xlabel("Number of training rows", color=INK, fontweight="bold")
     text, kw = sc(ylabel, bold=True, color=INK)
@@ -276,26 +279,33 @@ def draw_regimes(ax, regimes, side="left", top=False):
                     bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.85))
 
 
-X_MIN = 10_000  # main runtime / GPU-memory figures start here (log x, linear y)
+X_MIN = 10_000  # main runtime / GPU-memory figures start here (log-log)
+TIME_BUDGET = 1800  # s, --max-seconds of the runtime sweeps (grey line)
 
 
-def _plot_scaling(table, models, ylabel, ticks, fmt, name, failed, regimes, full_log):
-    """Main figure (full_log=False): sizes >= X_MIN, log x, linear y, regime labels at the top.
+def _plot_scaling(table, models, ylabel, ticks, fmt, name, failed, regimes, full_log,
+                  budget=None):
+    """Main figure (full_log=False): sizes >= X_MIN, log-log, regime labels at the bottom.
     full_log=True: every size, log-log (file suffix _log)."""
     if not full_log:
         table = table[table.index >= X_MIN]
-    fig, ax = plt.subplots(figsize=(5.5, 5.0))
-    draw_regimes(ax, regimes, side="right" if not full_log else "left", top=not full_log)
+    fig, ax = plt.subplots(figsize=(7.5, 5.0))
+    draw_regimes(ax, regimes, side="right" if not full_log else "left")
+    if budget is not None:  # time budget: larger sizes were not attempted after exceeding it
+        ax.axhline(budget, color="0.55", lw=1.2, ls="--", zorder=2)
+        ax.annotate("timeout", (0.02, budget), xycoords=("axes fraction", "data"),
+                    xytext=(0, 3), textcoords="offset points", ha="left", va="bottom",
+                    fontsize=10, style="italic", color="0.45", zorder=2)
     draw_lines(ax, table, models, failed)
     finish(fig, ax, table, models, ylabel, ticks, fmt, name + ("_log" if full_log else ""),
-           failed, linear_y=not full_log)
+           failed, rows_x=not full_log)
 
 
 def plot_runtime(t, caps, suffix="", failed=None, regimes=(), full_log=False):
     rt = cap_context(t, caps)
     _plot_scaling(rt, FM_MODELS, "End-to-end time (s)", [10.0 ** k for k in range(-3, 6)],
                   lambda v: f"$10^{{{int(round(np.log10(v)))}}}$", f"runtime_synthetic{suffix}",
-                  failed, regimes, full_log)
+                  failed, regimes, full_log, budget=TIME_BUDGET)
     return rt[list(FM_MODELS)]
 
 
