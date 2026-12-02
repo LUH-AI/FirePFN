@@ -168,8 +168,8 @@ def _front_plot(data, x_col, y_col, maximize_y, ax, step):
 
 
 TIME_LABELS = {
-    "time_train_s_per_1K": "train time per 1K training samples (s)",
-    "time_infer_s_per_1K": "inference time per 1K test samples (s)",
+    "time_train_s_per_1K": "train time per 1K training data points (s)",
+    "time_infer_s_per_1K": "inference time per 1K test data points (s)",
 }
 
 

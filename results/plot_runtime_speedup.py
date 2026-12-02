@@ -36,11 +36,16 @@ axes (no suffix for MAIN_FEATURES)
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.transforms import blended_transform_factory
 
 try:  # python -m results.<script> (from the repo root)
     from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
 except ImportError:  # python <script>.py
     from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
+
+# larger text than the shared plot_pareto style: these figures are shrunk to a column in the paper
+plt.rcParams.update({"font.size": 15, "axes.labelsize": 17, "axes.titlesize": 17,
+                     "xtick.labelsize": 15, "ytick.labelsize": 15, "legend.fontsize": 15})
 
 OUT = HERE / "figures" / "scaling"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -158,6 +163,13 @@ def draw_lines(ax, table, models, failed=None):
                 ax.plot(x[-1], y[-1], **style)
 
 
+def _pow10_fmt(v, _=None):
+    """Tick label for a log row axis: 10^k, or m x 10^k off the powers of ten."""
+    k = int(np.floor(np.log10(v) + 1e-9))
+    m = v / 10.0 ** k
+    return f"$10^{{{k}}}$" if abs(m - 1) < 1e-9 else f"${m:g}{{\\times}}10^{{{k}}}$"
+
+
 def _rows_fmt(v, _=None):
     """Tick label for a linear row axis: 0, 500K, 20M, 1.5M."""
     if v == 0:
@@ -168,9 +180,10 @@ def _rows_fmt(v, _=None):
 
 
 def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, linear_y=False,
-           rows_x=False):
+           rows_x=False, extra_xticks=(), title=None, ymin=None):
     """Axes, legend and saving. Log x; linear_y=True: linear y from 0 (ticks / fmt unused) and
-    x ticks as row counts (100K, 1M, ...), else log y with the given ticks."""
+    x ticks as row counts (100K, 1M, ...), else log y with the given ticks. extra_xticks: further
+    x ticks besides the powers of ten (only those within the plotted range)."""
     lo, hi = table.index.min(), table.index.max()
     hi = max([hi] + [n for m, (n, _) in (failed or {}).items() if m in models])
     vals = table[list(models)].values
@@ -187,14 +200,20 @@ def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, li
         ax.set_yscale("log")
         ax.set_xlim(lo / 1.5, hi * 1.5)
         ylo, yhi = np.nanmin(vals) / 1.4, np.nanmax(vals) * 1.4
+        if ymin is not None:  # room for a label below the data
+            ylo = min(ylo, ymin)
         ax.set_ylim(ylo, yhi)
         ax.set_yticks([t for t in ticks if ylo <= t <= yhi])
         ax.set_yticklabels([fmt(t) for t in ax.get_yticks()])
-        ax.set_xticks([t for t in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9]
+        ax.set_xticks([t for t in [1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, *extra_xticks]
                        if lo / 1.5 <= t <= hi * 1.5])
         if rows_x:  # x ticks as row counts (10K, 1M, ...)
             ax.xaxis.set_major_formatter(plt.FuncFormatter(_rows_fmt))
+        else:  # 10^k, or m x 10^k for an extra tick
+            ax.xaxis.set_major_formatter(plt.FuncFormatter(_pow10_fmt))
     ax.minorticks_off()
+    if title:
+        ax.set_title(title, color=INK, fontsize=17, fontweight="bold", pad=8)
     ax.set_xlabel("Number of training rows", color=INK, fontweight="bold")
     text, kw = sc(ylabel, bold=True, color=INK)
     ax.set_ylabel(text, **kw)
@@ -216,31 +235,48 @@ def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, li
         if st in shown:
             handles.append(plt.Line2D([], [], **style, color="white", label=lab,
                                       alpha=ALPHA["marker"]))
-    sc_legend(ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=4 if len(handles) > 6 else 3,
-              frameon=False, handletextpad=0.4, columnspacing=0.9, handlelength=1.6,
-              borderaxespad=0))
+    leg = sc_legend(ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.15),
+                              ncol=3, frameon=False,
+                              handletextpad=0.4, columnspacing=0.9, handlelength=1.6,
+                              borderaxespad=0))
     fig.tight_layout()
+    # centre the legend under the axes *with* their y label and tick labels
+    r = fig.canvas.get_renderer()
+    leg.set_visible(False)
+    bb = ax.get_tightbbox(r)
+    leg.set_visible(True)
+    cx = (bb.x0 + bb.x1) / 2 / fig.bbox.width
+    y_lab = ax.xaxis.label.get_window_extent(r).y0 - 6 * fig.dpi / 72  # 6 pt below the x label
+    cy = ax.transAxes.inverted().transform((0, y_lab))[1]
+    leg.set_bbox_to_anchor((cx, cy), transform=blended_transform_factory(fig.transFigure,
+                                                                           ax.transAxes))
     save_fig(fig, OUT / filename)
     plt.close(fig)
 
 
-def plot_speedup(t, caps, suffix="", failed=None):
+def plot_speedup(t, caps, suffix="", failed=None, title=None):
     sp = cap_context(t[list(MODELS)].div(t[OURS_RT], axis=0), caps)
-    fig, ax = plt.subplots(figsize=(5.5, 5.0))
+    base = {m: v for m, v in FM_MODELS.items() if m != OURS_RT}  # no tree methods
+    sp_fm = sp[list(base)].dropna(how="all")
+    fig, ax = plt.subplots(figsize=(6.5, 5.8))  # axes about as wide as the legend
     ours_c = MODEL_COLORS["OURS"]
     ax.axhline(1, color=ours_c, lw=1.4, ls="--", zorder=2)
-    text, kw = sc(f"{OURS_NAME} as fast", bold=True, color=ours_c, fontsize=11)
+    text, kw = sc(f"{OURS_NAME} as fast", bold=True, color=ours_c, fontsize=15)
     ax.annotate(text, (0.015, 1), xycoords=ax.get_yaxis_transform(),
                 xytext=(0, -5), textcoords="offset points", ha="left", va="top", **kw)
-    note = dict(transform=ax.transAxes, ha="left", color=MUTED, fontsize=11)
-    for y, va, s in [(0.985, "top", f"↑ {OURS_NAME} faster"),
-                     (0.015, "bottom", f"↓ {OURS_NAME} slower")]:
-        text, kw = sc(s, italic=True, va=va, **note)
-        ax.text(0.015, y, text, **kw)
-    draw_lines(ax, sp, MODELS, failed)
-    finish(fig, ax, sp, MODELS, f"Speedup of {OURS_NAME} (end-to-end)",
+    note = dict(transform=ax.transAxes, ha="left", color=MUTED, fontsize=15)
+    notes = [(0.015, 0.985, "top", "left", f"↑ {OURS_NAME} faster")]
+    if np.nanmin(sp_fm.values) < 1:  # only if some baseline is faster (else no room below 1x)
+        # bottom right: the "as fast" label sits bottom left
+        notes.append((0.985, 0.015, "bottom", "right", f"↓ {OURS_NAME} slower"))
+    for x, y, va, ha, s in notes:
+        text, kw = sc(s, italic=True, va=va, **{**note, "ha": ha})
+        ax.text(x, y, text, **kw)
+    draw_lines(ax, sp_fm, base, failed)
+    finish(fig, ax, sp_fm, base, f"Speedup of {OURS_NAME}",
            [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200], lambda v: f"{v:g}×",
-           f"runtime_speedup_synthetic{suffix}", failed)
+           f"runtime_speedup_synthetic{suffix}", failed, title=title,
+           ymin=0.5)  # room for the "as fast" label below 1x
     return sp
 
 
@@ -275,44 +311,46 @@ def draw_regimes(ax, regimes, side="left", top=False):
                     rotation=90, xytext=(-2 if side == "left" else 2, 0),
                     textcoords="offset points", ha="right" if side == "left" else "left",
                     va="top" if top else "bottom", color=c,
-                    fontsize=10, style="italic", zorder=7,
+                    fontsize=15, style="italic", zorder=7,
                     bbox=dict(boxstyle="square,pad=0.1", fc="white", ec="none", alpha=0.85))
 
 
 X_MIN = 10_000  # main runtime / GPU-memory figures start here (log-log)
 TIME_BUDGET = 1800  # s, --max-seconds of the runtime sweeps (grey line)
+RUNTIME_XTICKS = [450e6]  # largest FirePFN run (20 features); shown only where in range
 
 
 def _plot_scaling(table, models, ylabel, ticks, fmt, name, failed, regimes, full_log,
-                  budget=None):
+                  budget=None, extra_xticks=(), title=None):
     """Main figure (full_log=False): sizes >= X_MIN, log-log, regime labels at the bottom.
     full_log=True: every size, log-log (file suffix _log)."""
     if not full_log:
         table = table[table.index >= X_MIN]
-    fig, ax = plt.subplots(figsize=(7.5, 5.0))
+    fig, ax = plt.subplots(figsize=(7.1, 5.8))  # axes about as wide as the legend
     draw_regimes(ax, regimes, side="right" if not full_log else "left")
     if budget is not None:  # time budget: larger sizes were not attempted after exceeding it
         ax.axhline(budget, color="0.55", lw=1.2, ls="--", zorder=2)
         ax.annotate("timeout", (0.02, budget), xycoords=("axes fraction", "data"),
                     xytext=(0, 3), textcoords="offset points", ha="left", va="bottom",
-                    fontsize=10, style="italic", color="0.45", zorder=2)
+                    fontsize=15, style="italic", color="0.45", zorder=2)
     draw_lines(ax, table, models, failed)
     finish(fig, ax, table, models, ylabel, ticks, fmt, name + ("_log" if full_log else ""),
-           failed, rows_x=not full_log)
+           failed, rows_x=not full_log, extra_xticks=extra_xticks, title=title)
 
 
-def plot_runtime(t, caps, suffix="", failed=None, regimes=(), full_log=False):
+def plot_runtime(t, caps, suffix="", failed=None, regimes=(), full_log=False, title=None):
     rt = cap_context(t, caps)
     _plot_scaling(rt, FM_MODELS, "End-to-end time (s)", [10.0 ** k for k in range(-3, 6)],
                   lambda v: f"$10^{{{int(round(np.log10(v)))}}}$", f"runtime_synthetic{suffix}",
-                  failed, regimes, full_log, budget=TIME_BUDGET)
+                  failed, regimes, full_log, budget=TIME_BUDGET, extra_xticks=RUNTIME_XTICKS,
+                  title=title)
     return rt[list(FM_MODELS)]
 
 
-def plot_gpu(mem, suffix="", failed=None, regimes=(), full_log=False):
+def plot_gpu(mem, suffix="", failed=None, regimes=(), full_log=False, title=None):
     _plot_scaling(mem, GPU_MODELS, "Peak GPU memory (GB)",
                   [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500], lambda v: f"{v:g}",
-                  f"gpu_memory_synthetic{suffix}", failed, regimes, full_log)
+                  f"gpu_memory_synthetic{suffix}", failed, regimes, full_log, title=title)
 
 
 def main():
@@ -321,18 +359,23 @@ def main():
     for nf in sorted(df.n_features.unique()):
         suffix = "" if nf == MAIN_FEATURES else f"_{nf}feat"
         failed = load_failures(df, nf)
-        sp = plot_speedup(load(df, "total_time", nf), caps, suffix, failed)
+        n_test = df[df.n_features == nf].n_test.iloc[0]
+        title = f"{nf} Features, End-to-End Runtime on {_rows_fmt(n_test)} Test Rows"
+        mem_title = f"{nf} Features, Peak GPU Memory on {_rows_fmt(n_test)} Test Rows"
+        sp = plot_speedup(load(df, "total_time", nf), caps, suffix, failed, title)
         print(f"\n=== {nf} features: speedup of {OURS_NAME} ({OURS_RT}) "
               f"= time(model) / time({OURS_NAME}):")
         print(sp.round(2).to_string())
         regimes = regime_starts(df, nf)
-        rt = plot_runtime(load_all(df, "total_time", nf), caps, suffix, failed, regimes)
-        plot_runtime(load_all(df, "total_time", nf), caps, suffix, failed, regimes, full_log=True)
+        rt = plot_runtime(load_all(df, "total_time", nf), caps, suffix, failed, regimes,
+                          title=title)
+        plot_runtime(load_all(df, "total_time", nf), caps, suffix, failed, regimes, full_log=True,
+                     title=title)
         print(f"\n=== {nf} features: end-to-end time (s):")
         print(rt.round(3).to_string())
         mem = cap_context(load_all(df, "peak_gpu_mem_gb", nf), caps)[list(GPU_MODELS)]
-        plot_gpu(mem, suffix, failed, regimes)
-        plot_gpu(mem, suffix, failed, regimes, full_log=True)
+        plot_gpu(mem, suffix, failed, regimes, title=mem_title)
+        plot_gpu(mem, suffix, failed, regimes, full_log=True, title=mem_title)
         print(f"\n=== {nf} features: peak GPU memory (GB):")
         print(mem[list(GPU_MODELS)].round(2).to_string())
 
