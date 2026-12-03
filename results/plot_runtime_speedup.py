@@ -100,10 +100,11 @@ def load_caps(df):
 
 def load_failures(df, n_features):
     """First run per model that ended the scaling sweep (status in STOP_MARKERS):
-    {model: (n_train, status)}. An over-budget run counts as a timeout at its own size
-    (it has a measurement, so the diamond sits on the last marker)."""
+    {model: (n_train, status)}. A completed run over TIME_BUDGET counts as a timeout at its
+    own size (it has a measurement, so the diamond sits on the last marker); over_budget runs
+    within TIME_BUDGET (flagged under an earlier, shorter budget) are not failures."""
     df = df[df.n_features == n_features]
-    over = df[df.status == "over_budget"].copy()
+    over = df[(df.status == "over_budget") & (df.total_time > TIME_BUDGET)].copy()
     over["status"] = "timeout"
     fail = pd.concat([df[df.status.isin(list(STOP_MARKERS))], over])
     first = fail.sort_values("n_train").drop_duplicates("model")
@@ -214,7 +215,7 @@ def finish(fig, ax, table, models, ylabel, ticks, fmt, filename, failed=None, li
     ax.minorticks_off()
     if title:
         ax.set_title(title, color=INK, fontsize=17, fontweight="bold", pad=8)
-    ax.set_xlabel("Number of training rows", color=INK, fontweight="bold")
+    ax.set_xlabel("Number of training data points", color=INK, fontweight="bold")
     text, kw = sc(ylabel, bold=True, color=INK)
     ax.set_ylabel(text, **kw)
     for s in ax.spines.values():
@@ -316,7 +317,7 @@ def draw_regimes(ax, regimes, side="left", top=False):
 
 
 X_MIN = 10_000  # main runtime / GPU-memory figures start here (log-log)
-TIME_BUDGET = 1800  # s, --max-seconds of the runtime sweeps (grey line)
+TIME_BUDGET = 7200  # s (2 h), --max-seconds of the runtime sweeps (grey line)
 RUNTIME_XTICKS = [450e6]  # largest FirePFN run (20 features); shown only where in range
 
 
@@ -330,8 +331,8 @@ def _plot_scaling(table, models, ylabel, ticks, fmt, name, failed, regimes, full
     draw_regimes(ax, regimes, side="right" if not full_log else "left")
     if budget is not None:  # time budget: larger sizes were not attempted after exceeding it
         ax.axhline(budget, color="0.55", lw=1.2, ls="--", zorder=2)
-        ax.annotate("timeout", (0.02, budget), xycoords=("axes fraction", "data"),
-                    xytext=(0, 3), textcoords="offset points", ha="left", va="bottom",
+        ax.annotate("timeout (2 h)", (0.02, budget), xycoords=("axes fraction", "data"),
+                    xytext=(0, -3), textcoords="offset points", ha="left", va="top",
                     fontsize=15, style="italic", color="0.45", zorder=2)
     draw_lines(ax, table, models, failed)
     finish(fig, ax, table, models, ylabel, ticks, fmt, name + ("_log" if full_log else ""),
@@ -360,8 +361,8 @@ def main():
         suffix = "" if nf == MAIN_FEATURES else f"_{nf}feat"
         failed = load_failures(df, nf)
         n_test = df[df.n_features == nf].n_test.iloc[0]
-        title = f"{nf} Features, End-to-End Runtime on {_rows_fmt(n_test)} Test Rows"
-        mem_title = f"{nf} Features, Peak GPU Memory on {_rows_fmt(n_test)} Test Rows"
+        title = f"{nf} Features, End-to-End Runtime on {_rows_fmt(n_test)} Test Data Points"
+        mem_title = f"{nf} Features, Peak GPU Memory on {_rows_fmt(n_test)} Test Data Points"
         sp = plot_speedup(load(df, "total_time", nf), caps, suffix, failed, title)
         print(f"\n=== {nf} features: speedup of {OURS_NAME} ({OURS_RT}) "
               f"= time(model) / time({OURS_NAME}):")

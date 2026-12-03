@@ -43,7 +43,7 @@ DEFAULT_MODEL = "RandomForest"  # reference model that fills missing splits
 # Runtime views, one set of figures each: summary column, x-axis label, file suffix.
 TIME_MODES = {
     "per_1k":      ("median_time_per_1k_s",
-                    "Median end-to-end time per 1K training rows (s)", ""),
+                    "Median end-to-end time per 1K training data points (s)", ""),
     "per_dataset": ("median_time_per_dataset_s",
                     "Median end-to-end time per dataset (s)", "_per_dataset"),
 }
