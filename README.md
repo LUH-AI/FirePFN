@@ -1,16 +1,10 @@
-<p align="center">
-  <img src="assets/firepfn-logo.png" alt="FirePFN logo" width="260">
-</p>
+# FirePFN: Fast In-Context Representation Encoding <img alt="FirePFN logo" src="assets/firepfn-logo.png" align="right" height="250px">
 
-# FirePFN
-
-*FirePFN: Fast In-Context Representation Encoding for Scaling PFNs*.
-[Felix Koch](https://github.com/felixmkoch), [Sasa Mladenovic](https://github.com/sasa-ml), Marius Lindauer, Benjamin Tischler, and [Marcel Wever](https://github.com/mwever). Arxiv 2026
+[Felix Koch](https://github.com/felixmkoch), [Sasa Mladenovic](https://github.com/sasa-ml), Marius Lindauer, Benjamin Tischler, and [Marcel Wever](https://github.com/mwever). *FirePFN: Fast In-Context Representation Encoding for Scaling PFNs.* Arxiv 2026
 
 FirePFN is a tabular foundation model for in-context classification. A frozen, pretrained
 Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes the context rows:
-bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks in the pattern
-`ssm, ssm, attn, ssm, deltanet, attn`. Query rows then read the context through a cross-attention
+bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks. Query rows then read the context through a cross-attention
 with a length-aware temperature, and a decoder predicts up to 10 classes; more classes are handled
 by a balanced class tree with at most 10 classes per node. The model was trained only on synthetic tables from the TabICLv2
 `graph_scm` prior. Its cost is linear in the number of context rows, and it handles millions of
