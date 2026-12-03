@@ -191,7 +191,7 @@ Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 | `results/talent/` | TALENT | 200 | 1 |
 | `results/beyondarena/` | BeyondArena (random, grouped and temporal splits) | 98 | up to 5 repeats x 3 folds |
 | `results/ramanbench/` | RamanBench | 21 | 3 folds |
-| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; FirePFN at 20 features up to 450M rows) | -- | -- |
+| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; at 20 features FirePFN up to 450M rows, CatBoost and XGBoost up to 256M rows) | -- | -- |
 
 All raw results were obtained with single estimators only, for FirePFN and the baselines alike:
 FirePFN with `n_estimators=1` (one ensemble member, not the default of two), every
@@ -209,6 +209,11 @@ passes over the context (16M rows and up at 20 features, 4M and up at 200 / 500 
 slower per row). These two columns were added after the runs, from the code's thresholds and the
 drop in peak GPU memory; `python -m firepfn.eval.runtime` now records all four itself. The 128M, 150M, 256M and 450M
 rows are marked `over_budget` (fit + predict above 30 minutes); they are valid measurements.
+At 20 features, CatBoost, XGBoost, TabPFNv2.5, TabPFN 3.5 Fast, TabDPT 1.3 and Kumo-Tabular Small
+were continued past their first over-30-minute size with a 2 h per-run budget (and 15 instead of
+14 CPU cores for the added rows); their rows above 30 minutes are likewise marked `over_budget`.
+The TabPFN 3.5 Fast run at 8M rows completed but returned degenerate predictions (ROC AUC 0.5,
+noted in `error`); its timing is kept.
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with
 RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The leaderboard
