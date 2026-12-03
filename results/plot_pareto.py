@@ -17,6 +17,7 @@ TabArena's own leaderboard code (bencheval), restricted to the models plotted:
 Outputs (figures/pareto/): pareto_<benchmark><suffix>.{pdf,png},
 pareto_combined<suffix>.{pdf,png}, pareto_summary.csv
 """
+import argparse
 from pathlib import Path
 
 import matplotlib
@@ -107,13 +108,23 @@ plt.rcParams.update({
 
 
 PNG_DPI = 300
+SAVE_PDF = True  # cleared by --no-pdf (parse_cli)
+
+
+def parse_cli(doc):
+    """Command line shared by the plot scripts: --no-pdf writes only the PNG previews."""
+    global SAVE_PDF
+    ap = argparse.ArgumentParser(description=(doc or "").split("\n")[0])
+    ap.add_argument("--no-pdf", action="store_true", help="skip the PDFs, write only the PNGs")
+    SAVE_PDF = not ap.parse_args().no_pdf
 
 
 def save_fig(fig, path):
-    """Save a figure as PDF (vector, for the paper) and PNG (preview) next to each other.
-    The suffix of `path` is ignored."""
+    """Save a figure as PDF (vector, for the paper; unless --no-pdf) and PNG (preview) next to
+    each other. The suffix of `path` is ignored."""
     path = Path(path)
-    for ext, kw in ((".pdf", {}), (".png", {"dpi": PNG_DPI})):
+    exts = ((".pdf", {}),) if SAVE_PDF else ()
+    for ext, kw in exts + ((".png", {"dpi": PNG_DPI}),):
         fig.savefig(path.with_suffix(ext), bbox_inches="tight", **kw)
 
 
@@ -457,4 +468,5 @@ def main():
 
 
 if __name__ == "__main__":
+    parse_cli(__doc__)
     main()

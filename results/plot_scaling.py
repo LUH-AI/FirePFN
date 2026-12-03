@@ -14,9 +14,9 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 try:  # python -m results.<script> (from the repo root)
-    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
+    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig, parse_cli  # noqa: F401 (rcParams)
 except ImportError:  # python <script>.py
-    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
+    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig, parse_cli  # noqa: F401 (rcParams)
 
 OUT = HERE / "figures" / "scaling"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -249,4 +249,5 @@ def plot_speedup(per_ds):
 
 
 if __name__ == "__main__":
+    parse_cli(__doc__)
     main()

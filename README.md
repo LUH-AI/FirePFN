@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/LUH-AI/FirePFN/main/assets/firepfn-logo.png" alt="FirePFN logo" width="260">
+</p>
+
 # FirePFN
 
 *FirePFN: Fast In-Context Representation Encoding for Scaling PFNs*.

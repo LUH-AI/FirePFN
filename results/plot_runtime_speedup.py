@@ -39,9 +39,9 @@ import matplotlib.pyplot as plt
 from matplotlib.transforms import blended_transform_factory
 
 try:  # python -m results.<script> (from the repo root)
-    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
+    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig, parse_cli  # noqa: F401 (rcParams)
 except ImportError:  # python <script>.py
-    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig  # noqa: F401 (rcParams)
+    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, HOLLOW, save_fig, parse_cli  # noqa: F401 (rcParams)
 
 # larger text than the shared plot_pareto style: these figures are shrunk to a column in the paper
 plt.rcParams.update({"font.size": 15, "axes.labelsize": 17, "axes.titlesize": 17,
@@ -382,4 +382,5 @@ def main():
 
 
 if __name__ == "__main__":
+    parse_cli(__doc__)
     main()
