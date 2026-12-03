@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/LUH-AI/FirePFN/main/assets/firepfn-logo.png" alt="FirePFN logo" width="260">
+  <img src="assets/firepfn-logo.png" alt="FirePFN logo" width="260">
 </p>
 
 # FirePFN
@@ -31,9 +31,12 @@ pip install "torch>=2.9.1"
 # 3. mamba-ssm >= 2.3.2 (Mamba-3 kernels), built against the installed torch
 pip install "mamba-ssm>=2.3.2" --no-build-isolation
 
-# 4. FirePFN
-pip install git+https://github.com/LUH-AI/FirePFN
+# 4. FirePFN from PyPI (--pre: the current releases are alpha versions)
+pip install --pre FirePFN
 ```
+
+For the latest development version, install from GitHub instead:
+`pip install git+https://github.com/LUH-AI/FirePFN`.
 
 Building mamba-ssm from source takes a while. A prebuilt wheel from the
 [mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
@@ -141,7 +144,7 @@ Environment variables:
 ## Training
 
 ```bash
-pip install "FirePFN[train] @ git+https://github.com/LUH-AI/FirePFN"
+pip install --pre "FirePFN[train]"
 # stage 1: from scratch (Kumo-Tabular encoder downloaded from Hugging Face and frozen), 4 GPUs
 torchrun --nproc_per_node=4 -m firepfn.train --config stage1 --out runs/stage1
 # stage 2: context-bucket schedule up to 32768 context rows, 8 GPUs
@@ -166,9 +169,10 @@ hyperparameters.
 ## Evaluation
 
 ```bash
-pip install "FirePFN[eval] @ git+https://github.com/LUH-AI/FirePFN"
+# TabArena and bencheval are not on PyPI: install them first
 pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=tabarena"
 pip install "bencheval @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=bencheval"
+pip install --pre "FirePFN[eval]"
 
 # TabArena classification tasks (OpenML suite 457), official splits; resumes from --output
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache

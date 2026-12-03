@@ -9,7 +9,7 @@
 #
 # Releasing:
 #   - Set __version__ in firepfn/__init__.py, merge to main, then publish a GitHub release
-#     with tag v<version> (e.g. v1.0.0). This workflow builds, checks and uploads to PyPI.
+#     with tag v<version> (e.g. v0.0.1a). This workflow builds, checks and uploads to PyPI.
 #   - "Run workflow" (manual dispatch) uploads the current ref to TestPyPI as a dry run.
 name: Release
 
