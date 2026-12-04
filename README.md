@@ -241,3 +241,16 @@ Apache-2.0, MIT or BSD-3-Clause (TabICL); see [THIRD_PARTY_LICENSES.md](THIRD_PA
 The trained FirePFN weights are also BSD-3-Clause. The released checkpoints additionally contain
 NVIDIA's frozen Kumo-Tabular encoder (the `table_encoder.*` parameters, about 10M of 55.7M), which
 stays under [OpenMDW-1.1](LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt).
+
+## Citation
+
+If you use FirePFN in your work or research, please cite our paper:
+
+```
+@article{koch2026firepfn,
+  title = {FirePFN: Fast In-Context Representation Encoding For Scaling Tabular PFNs},
+  author = {Koch, Felix and Mladenovic, Sasa and Lindauer, Marius and Tischler, Benjamin and Wever, Marcel},
+  year = {2026},
+  url = {https://arxiv.org/abs/2612.05628}
+}
+```
