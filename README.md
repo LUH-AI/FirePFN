@@ -1,6 +1,6 @@
 # FirePFN: Fast In-Context Representation Encoding <img alt="FirePFN logo" src="assets/firepfn-logo.png" align="right" height="250px">
 
-[Felix Koch](https://github.com/felixmkoch), [Sasa Mladenovic](https://github.com/sasa-ml), Marius Lindauer, Benjamin Tischler, and [Marcel Wever](https://github.com/mwever). *FirePFN: Fast In-Context Representation Encoding for Scaling PFNs.* Arxiv 2026
+[Felix Koch](https://github.com/felixmkoch), [Sasa Mladenovic](https://github.com/sasa-ml), Marius Lindauer, Benjamin Tischler, and [Marcel Wever](https://github.com/mwever). *FirePFN: Fast In-Context Representation Encoding for Scaling PFNs.* [Arxiv 2026](https://arxiv.org/abs/2612.05628)
 
 FirePFN is a tabular foundation model for in-context classification. A frozen, pretrained
 Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes the context rows:
