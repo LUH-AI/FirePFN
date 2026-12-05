@@ -135,7 +135,9 @@ class _OrdinalEncoder:
             vals, codes, levels, miss = self._column(X[c])
             if codes is not None:
                 level_code = index.get_indexer(levels)
-                enc = np.where(codes >= 0, level_code[np.maximum(codes, 0)], -1)
+                enc = np.full(codes.shape, -1, dtype=np.intp)
+                seen = codes >= 0                        # a column without categories has no seen code
+                enc[seen] = level_code[codes[seen]]
             else:
                 enc = index.get_indexer(vals)
             enc = enc.astype(np.float64)                         # -1 = unknown level

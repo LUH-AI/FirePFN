@@ -5,6 +5,7 @@ the CUDA/Triton kernels (the base model is replaced by a scikit-learn classifier
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 
@@ -58,6 +59,27 @@ def test_dataframe_classifier_encodes_categoricals():
 
     # missing values reach the base model as NaN (FirePFN handles them natively)
     clf = make_dataframe_classifier(HistGradientBoostingClassifier(max_iter=20))
+    clf.fit(df, y)
+    proba = clf.predict_proba(df)
+
+    assert proba.shape == (n, 2)
+    np.testing.assert_allclose(proba.sum(axis=1), 1.0, atol=1e-6)
+
+
+def test_dataframe_classifier_category_column_without_categories():
+    # a category-dtype column with no categories holds only missing values
+    rng = np.random.default_rng(0)
+    n = 200
+    num = rng.normal(size=n)
+    y = (num > 0).astype(int)
+    df = pd.DataFrame({
+        "empty": pd.Categorical([None] * n, categories=[]),
+        "color": pd.Categorical(rng.choice(["red", "blue"], size=n)),
+        "num": num,
+    })
+
+    # the encoder alone is under test; FirePFN takes the all-NaN column it emits as is
+    clf = make_dataframe_classifier(DummyClassifier(strategy="prior"))
     clf.fit(df, y)
     proba = clf.predict_proba(df)
 
