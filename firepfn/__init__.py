@@ -4,4 +4,12 @@
 __version__ = "0.0.2"
 
 from firepfn.classifier import FirePFNClassifier  # noqa: E402
-__all__ = ["FirePFNClassifier", "__version__"]
+
+
+def warmup(force: bool = False, **params) -> dict:
+    """``FirePFNClassifier(**params).warmup(force=force)``: load the weights and, on a GPU without
+    shipped kernel configurations, autotune every kernel key a fit can reach."""
+    return FirePFNClassifier(**params).warmup(force=force)
+
+
+__all__ = ["FirePFNClassifier", "__version__", "warmup"]
