@@ -141,6 +141,32 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
                                   dtype=dtype or torch.float16)
 
     # ------------------------------------------------------------------ #
+    #  warm-up
+    # ------------------------------------------------------------------ #
+
+    def warmup(self, *, force: bool = False) -> dict:
+        """Prepare this process for fits with these settings, without seeing any data: load the
+        network (kept per process) and, on a GPU without shipped kernel configurations, autotune
+        every Triton kernel key a fit can reach (firepfn.model.kernel_sweep). The first fit does
+        the same on its own; calling this first keeps the cost out of it. ``force`` sweeps even
+        when the GPU has a shipped table or the machine's table is already covered.
+
+        Returns a report: ``device``, ``sweep`` (None when nothing had to be tuned) and
+        ``seconds``."""
+        import time
+
+        from firepfn.model import kernel_sweep
+
+        t0 = time.perf_counter()
+        device = self._resolve_device()
+        self._load_model(device)
+        rep = None
+        if str(device).startswith("cuda"):
+            rep = (kernel_sweep.sweep(self, device) if force
+                   else kernel_sweep.ensure(self, device))
+        return {"device": device, "sweep": rep, "seconds": time.perf_counter() - t0}
+
+    # ------------------------------------------------------------------ #
     #  fit
     # ------------------------------------------------------------------ #
 
@@ -159,6 +185,11 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
 
         self.device_ = self._resolve_device()
         self.model_, self.config_ = self._load_model(self.device_)
+        if str(self.device_).startswith("cuda"):
+            # GPU without shipped kernel configurations: autotune every reachable key now, once
+            # (firepfn.model.kernel_sweep), not shape by shape in later fits.
+            from firepfn.model import kernel_sweep
+            kernel_sweep.ensure(self, self.device_)
         self.label_encoder_ = LabelEncoder()
         y_enc = self.label_encoder_.fit_transform(y)
         self.classes_ = self.label_encoder_.classes_
