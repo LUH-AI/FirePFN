@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Vendored by tools/vendor_kernels.py from flash-linear-attention 0.6.1 (fla/modules/norm/layernorm.py), MIT (firepfn/_vendor/fla/LICENSE).
-# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune.
+# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune; NormParallel (tensor parallelism) not vendored: torch.distributed.tensor imports cost ~0.3 s.
 # Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li
 #
 # This source code is licensed under the MIT license found in the
@@ -26,17 +26,10 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 from einops import rearrange
-from torch.distributed import DeviceMesh
-from torch.distributed.tensor import Replicate, Shard, distribute_module
-from torch.distributed.tensor.parallel import ParallelStyle
 
 from firepfn._vendor.fla.backends import dispatch
 from firepfn._vendor.fla.utils.hardware import IS_INTEL, get_multiprocessor_count; from firepfn._vendor.fla.utils.env import autotune_cache_kwargs; from firepfn._vendor.fla.utils.decorators import input_guard
 
-try:
-    from torch.distributed.tensor import DTensor
-except (ImportError, AttributeError):
-    DTensor = None
 
 
 @_firepfn_autotune(
@@ -1327,7 +1320,11 @@ class RMSNormLinear(nn.Module):
         )
 
 
-class NormParallel(ParallelStyle):
+class NormParallel:  # firepfn: upstream subclasses torch.distributed.tensor.parallel.ParallelStyle
+
+    def __new__(cls, *args, **kwargs):
+        raise NotImplementedError("NormParallel (tensor parallelism) is not vendored: FirePFN "
+                                  "does not use it, and its imports load torch.distributed.tensor")
 
     def __init__(self, *, sequence_dim: int = 1, use_local_output: bool = False):
         super().__init__()

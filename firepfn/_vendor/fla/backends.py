@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Vendored by tools/vendor_kernels.py from flash-linear-attention 0.6.1 (fla/backends.py), MIT (firepfn/_vendor/fla/LICENSE).
-# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune; string @dispatch('<op>') imported upstream fla.ops.<op>.backends.
+# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune; string @dispatch('<op>') imported upstream fla.ops.<op>.backends; torch.compiler.disable -> firepfn._vendor.compiler_disable.
 # Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li
 #
 # This source code is licensed under the MIT license found in the
@@ -11,6 +11,7 @@
 """Backend registration and runtime selection."""
 
 from __future__ import annotations
+from firepfn._vendor import compiler_disable as _firepfn_compiler_disable
 
 import importlib
 import logging
@@ -205,7 +206,7 @@ class BackendRegistry:
             return default_function(*args, **kwargs)
 
         # runtime backend selection must stay outside torch.compile graphs.
-        return torch.compiler.disable(wrapper)
+        return _firepfn_compiler_disable(wrapper)
 
 
 _operation_registries: dict[str, BackendRegistry] = {}

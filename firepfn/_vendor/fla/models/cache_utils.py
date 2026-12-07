@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Vendored by tools/vendor_kernels.py from flash-linear-attention 0.6.1 (fla/models/cache_utils.py), MIT (firepfn/_vendor/fla/LICENSE).
-# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune.
+# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune; torch.compiler.disable -> firepfn._vendor.compiler_disable.
 # Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li
 #
 # This source code is licensed under the MIT license found in the
@@ -9,6 +9,7 @@
 #   https://github.com/fla-org/flash-linear-attention/graphs/contributors
 
 from __future__ import annotations
+from firepfn._vendor import compiler_disable as _firepfn_compiler_disable
 
 from dataclasses import fields, is_dataclass
 from typing import Any
@@ -335,7 +336,7 @@ class LegacyFLACache(HFCacheBase):
         return tuple(self.states)
 
     @classmethod
-    @torch.compiler.disable
+    @_firepfn_compiler_disable
     def from_legacy_cache(
         cls,
         past_key_values: tuple | None = None,
@@ -442,7 +443,7 @@ class FLACache(HFCacheBase):
         return tuple(self[layer_idx] for layer_idx in range(len(self.layers)))
 
     @classmethod
-    @torch.compiler.disable
+    @_firepfn_compiler_disable
     def from_legacy_cache(
         cls,
         past_key_values: tuple[dict[str, Any], ...] | None = None,

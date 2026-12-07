@@ -13,10 +13,12 @@ Two formats are accepted:
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 
 import torch
+from torch import nn
 
 from firepfn import __version__
 from firepfn.model import FirePFN
@@ -52,18 +54,39 @@ def _read(path: str) -> tuple[dict, dict, dict]:
     return dict(ckpt["config"]), state, {}
 
 
+@contextlib.contextmanager
+def _skip_init():
+    """No-op ``torch.nn.init`` while building a model whose tensors are all replaced by the
+    checkpoint's (or re-initialised by ``init_nonpersistent_buffers``)."""
+    names = [n for n in dir(nn.init)
+             if n.endswith("_") and not n.startswith("_") and callable(getattr(nn.init, n))]
+    saved = {n: getattr(nn.init, n) for n in names}
+    for n in names:
+        setattr(nn.init, n, lambda tensor, *args, **kwargs: tensor)
+    try:
+        yield
+    finally:
+        for n, fn in saved.items():
+            setattr(nn.init, n, fn)
+
+
 def load_model(path: str, device: str = "cpu") -> tuple[FirePFN, dict]:
     """-> (model in eval mode on `device`, complete model config)."""
     config, state, _ = _read(path)
     # The random initialisation in from_config (~0.16 s for 56M parameters) would be overwritten:
-    # build on the meta device instead and take the checkpoint's tensors (assign=True).
-    with torch.device("meta"):
+    # build with torch.nn.init skipped (parameters are allocated, not filled) and take the
+    # checkpoint's tensors (assign=True). Built on the CPU, not the meta device: Python-level
+    # arithmetic on meta tensors runs through torch._refs, which imports all of torch._dynamo
+    # (~0.7 s of every fresh process).
+    with _skip_init():
         model = FirePFN.from_config(config)
-    model.load_state_dict(state, strict=True, assign=True)
-    for module in model.modules():            # buffers that checkpoints do not store
+    model.load_state_dict(state, strict=True, assign=True)    # every parameter / persistent buffer
+    left = []
+    for name, module in model.named_modules():   # buffers that checkpoints do not store
         if hasattr(module, "init_nonpersistent_buffers"):
             module.init_nonpersistent_buffers()
-    left = [n for n, t in (*model.named_parameters(), *model.named_buffers()) if t.is_meta]
+        elif module._non_persistent_buffers_set:
+            left += [f"{name}.{b}" for b in module._non_persistent_buffers_set]
     if left:
         raise RuntimeError(f"not in the checkpoint and not re-initialised: {left}")
     model.to(device).eval()

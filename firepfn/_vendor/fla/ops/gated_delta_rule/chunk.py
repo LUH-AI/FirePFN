@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Vendored by tools/vendor_kernels.py from flash-linear-attention 0.6.1 (fla/ops/gated_delta_rule/chunk.py), MIT (firepfn/_vendor/fla/LICENSE).
-# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune.
+# Modified: imports point at firepfn._vendor; @triton.autotune -> firepfn.model.kernel_autotune.autotune; torch.compiler.disable -> firepfn._vendor.compiler_disable.
+from firepfn._vendor import compiler_disable as _firepfn_compiler_disable
 # Copyright (c) 2023-2026, Songlin Yang, Yu Zhang, Zhiyuan Li
 #
 # This source code is licensed under the MIT license found in the
@@ -196,7 +197,7 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
         )
 
 
-@torch.compiler.disable
+@_firepfn_compiler_disable
 @dispatch
 def chunk_gated_delta_rule(
     q: torch.Tensor,

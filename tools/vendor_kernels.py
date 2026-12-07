@@ -14,7 +14,12 @@ code is needed), is copied to ``firepfn/_vendor/{fla,mamba_ssm}`` with these mod
 * imports of ``fla`` / ``mamba_ssm`` point at ``firepfn._vendor.<lib>.<defining module>``;
 * ``@triton.autotune(...)`` becomes ``@firepfn.model.kernel_autotune.autotune(...)`` (same
   arguments; shipped launch configurations instead of runtime benchmarking);
-* package ``__init__`` files are empty (``fla``'s only defines ``__version__``).
+* ``torch.compiler.disable`` (decorator or call) becomes ``firepfn._vendor.compiler_disable``,
+  which defers the choice to the first call: ``torch.compiler.disable`` imports all of
+  ``torch._dynamo`` (with sympy, FSDP, ...), ~0.7-1 s of every fresh process although FirePFN
+  never compiles these functions;
+* package ``__init__`` files are empty (``fla``'s only defines ``__version__``); the
+  ``firepfn._vendor`` package itself defines ``compiler_disable``.
 
 Run from the repository root with an environment that has the upstream packages installed:
 
@@ -38,8 +43,48 @@ SEEDS = [
 ]
 VENDOR_PKG = "firepfn._vendor"
 AUTOTUNE_IMPORT = "from firepfn.model.kernel_autotune import autotune as _firepfn_autotune"
+COMPILER_DISABLE_IMPORT = "from firepfn._vendor import compiler_disable as _firepfn_compiler_disable"
+
+VENDOR_INIT = '''"""Vendored Triton kernels from mamba-ssm and flash-linear-attention; see tools/vendor_kernels.py and VENDORED.md."""
+import sys
+
+import torch
+
+
+def compiler_disable(fn):
+    """``torch.compiler.disable`` for the vendored code, without importing ``torch._dynamo`` up
+    front (upstream decorates at import time; importing dynamo costs ~0.7-1 s per process).
+
+    The choice is made at the first call: if ``torch._dynamo`` is loaded by then (torch.compile
+    in use), the function is wrapped with ``torch.compiler.disable`` as upstream; otherwise it
+    runs as is. Compiling a model only after it already ran eagerly keeps the plain function.
+    """
+    impl = None
+
+    def wrapper(*args, **kwargs):
+        nonlocal impl
+        if impl is None:
+            impl = torch.compiler.disable(fn) if "torch._dynamo" in sys.modules else fn
+        return impl(*args, **kwargs)
+
+    wrapper.__wrapped__ = fn
+    for attr in ("__module__", "__name__", "__qualname__", "__doc__"):
+        try:
+            setattr(wrapper, attr, getattr(fn, attr))
+        except AttributeError:
+            pass
+    return wrapper
+'''
+
+
+def compiler_disable_edits(text: str) -> str:
+    """torch.compiler.disable (decorator or call) -> the lazy firepfn._vendor.compiler_disable."""
+    new = (text.replace("@torch.compiler.disable\n", "@_firepfn_compiler_disable\n")
+               .replace("torch.compiler.disable(", "_firepfn_compiler_disable("))
+    return add_import(new, COMPILER_DISABLE_IMPORT) if new != text else text
 
 # Source patches beyond the import rewrite: (module, upstream text, replacement, why).
+NORM_PARALLEL_WHY = "NormParallel (tensor parallelism) not vendored: torch.distributed.tensor imports cost ~0.3 s"
 PATCHES = [
     ("fla.backends",
      "    module_path = f'fla.ops.{operation}.backends'\n"
@@ -49,6 +94,25 @@ PATCHES = [
      "    # not vendored; importing fla.ops.<op>.backends would load all of upstream fla. The\n"
      "    # default (Triton) implementation is used.\n",
      "string @dispatch('<op>') imported upstream fla.ops.<op>.backends"),
+    ("fla.modules.norm.layernorm",
+     "from torch.distributed import DeviceMesh\n"
+     "from torch.distributed.tensor import Replicate, Shard, distribute_module\n"
+     "from torch.distributed.tensor.parallel import ParallelStyle\n",
+     "",
+     NORM_PARALLEL_WHY),
+    ("fla.modules.norm.layernorm",
+     "try:\n    from torch.distributed.tensor import DTensor\n"
+     "except (ImportError, AttributeError):\n    DTensor = None\n",
+     "",
+     NORM_PARALLEL_WHY),
+    ("fla.modules.norm.layernorm",
+     "class NormParallel(ParallelStyle):\n",
+     "class NormParallel:  # firepfn: upstream subclasses torch.distributed.tensor.parallel.ParallelStyle\n"
+     "\n"
+     "    def __new__(cls, *args, **kwargs):\n"
+     "        raise NotImplementedError(\"NormParallel (tensor parallelism) is not vendored: FirePFN \"\n"
+     "                                  \"does not use it, and its imports load torch.distributed.tensor\")\n",
+     NORM_PARALLEL_WHY),
 ]
 
 
@@ -162,7 +226,7 @@ def apply(text: str, edits) -> str:
     return out
 
 
-def header(mod: str) -> str:
+def header(mod: str, lazy_disable: bool = False) -> str:
     lib = mod.split(".")[0]
     rel = mod.replace(".", "/") + ".py"
     return (f"# SPDX-License-Identifier: {LICENSES[lib]}\n"
@@ -170,7 +234,9 @@ def header(mod: str) -> str:
             f"({rel}), {LICENSES[lib]} (firepfn/_vendor/{lib}/LICENSE).\n"
             f"# Modified: imports point at {VENDOR_PKG}; @triton.autotune -> "
             "firepfn.model.kernel_autotune.autotune"
-            + "".join(f"; {why}" for target, _, _, why in PATCHES if target == mod) + ".\n")
+            + "".join(f"; {why}" for why in dict.fromkeys(w for t, _, _, w in PATCHES if t == mod))
+            + ("; torch.compiler.disable -> firepfn._vendor.compiler_disable" if lazy_disable else "")
+            + ".\n")
 
 
 def add_import(text: str, line: str) -> str:
@@ -226,9 +292,11 @@ def main():
                 new = new.replace(old, repl)
         if tune:
             new = add_import(new, AUTOTUNE_IMPORT)
+        lazy = compiler_disable_edits(new) != new
+        new = compiler_disable_edits(new)
         out = args.out / (mod.replace(".", "/") + ".py")
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(header(mod) + new)
+        out.write_text(header(mod, lazy) + new)
         parts = mod.split(".")
         packages.update(".".join(parts[:i]) for i in range(1, len(parts)))
 
@@ -236,9 +304,7 @@ def main():
         init = args.out / pkg.replace(".", "/") / "__init__.py"
         body = f'__version__ = "{md.version("flash-linear-attention")}"\n' if pkg == "fla" else ""
         init.write_text(f"# Vendored package (tools/vendor_kernels.py); intentionally empty.\n{body}")
-    (args.out / "__init__.py").write_text(
-        '"""Vendored Triton kernels from mamba-ssm and flash-linear-attention; see '
-        'tools/vendor_kernels.py and VENDORED.md."""\n')
+    (args.out / "__init__.py").write_text(VENDOR_INIT)
 
     for lib, dist in LIBS.items():
         lic = next((f for f in md.distribution(dist).files or []
