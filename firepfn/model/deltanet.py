@@ -12,7 +12,7 @@ import os
 
 import torch
 import torch.nn as nn
-from fla.layers.gated_deltanet import GatedDeltaNet
+from firepfn._vendor.fla.layers.gated_deltanet import GatedDeltaNet  # vendored fla
 
 from firepfn.model.stream_infer import infer_segment_rows, use_segmented_inference
 

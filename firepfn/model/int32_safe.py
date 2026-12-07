@@ -2,76 +2,18 @@
 # Copyright (c) 2025-2026, the FirePFN authors.
 """32-bit indexing guards for kernels that FirePFN runs over the full context at inference.
 
-See _patch_torch_layernorm (torch.nn.LayerNorm > 2**32 elements) and, below, mamba_ssm's fused
-layer norm.
+See _patch_torch_layernorm (torch.nn.LayerNorm > 2**32 elements). The gated RMSNorm of Hydra2 is
+chunked in firepfn.model.hydra2._gated_norm_int32_safe.
 
-mamba_ssm's fused layer norm (`mamba_ssm.ops.triton.layer_norm._layer_norm_fwd`, used by every
-HydraBlock's pre-norm / fused add+norm, RMSNorm modules and the backbone's final norm_f) addresses
-rows as ``row * stride_x_row`` with ``row = tl.program_id(0)`` in int32. On a (N, 768) context
-that overflows from row 2**31 / 768 ~ 2.8M on: those rows silently read and write the wrong
-memory -- finite garbage at 3-4M context rows (AUC barely moved, since the first 2.8M rows were
-intact), garbage blowing up to NaN predictions at 6M.
-
-patch() wraps _layer_norm_fwd so calls whose ``rows * max(row strides)`` would reach 2**31 run
-over row chunks written into preallocated outputs. Below that it is the original single call.
-Only the inference configuration is chunked (no dropout / x1 / rowscale / weight1); anything
-else at that size raises instead of silently corrupting.
+This module used to wrap mamba_ssm's fused layer norm as well; FirePFN's blocks use
+torch.nn.LayerNorm (firepfn/model/_mamba_block.py: no fused add+norm), so nothing called that
+kernel, and importing it only to patch it loaded all of mamba_ssm (several seconds per process).
 """
 from __future__ import annotations
 
 import torch
 
-_INT32_MAX = 2**31 - 1
 _patched = False
-
-
-def _rows_per_chunk(*tensors):
-    stride = max([t.stride(0) for t in tensors if t is not None] + [1])
-    n = max([t.shape[-1] for t in tensors if t is not None] + [1])
-    return max(1, (_INT32_MAX - n) // max(stride, n))
-
-
-def _make_chunked(orig):
-    def _layer_norm_fwd(x, weight, bias, eps, residual=None, x1=None, weight1=None, bias1=None,
-                        dropout_p=0.0, rowscale=None, out_dtype=None, residual_dtype=None,
-                        is_rms_norm=False, return_dropout_mask=False, **kw):
-        M = x.shape[0]
-        rows = _rows_per_chunk(x, residual)
-        args = dict(x1=x1, weight1=weight1, bias1=bias1, dropout_p=dropout_p, rowscale=rowscale,
-                    out_dtype=out_dtype, residual_dtype=residual_dtype, is_rms_norm=is_rms_norm,
-                    return_dropout_mask=return_dropout_mask, **kw)
-        if M <= rows:
-            return orig(x, weight, bias, eps, residual=residual, **args)
-        if x1 is not None or weight1 is not None or rowscale is not None or dropout_p > 0.0:
-            raise RuntimeError(
-                f"mamba_ssm layer norm over {M} rows would overflow int32 offsets, and the "
-                "row-chunked fallback (firepfn.model.int32_safe) only covers the inference "
-                "configuration (no dropout / x1 / rowscale / weight1)")
-        y = mean = rstd = residual_out = None
-        aliases_x = False
-        for s in range(0, M, rows):
-            e = min(M, s + rows)
-            xs = x[s:e]
-            ys, _, ms, rs, ros, *_ = orig(xs, weight, bias, eps,
-                                          residual=None if residual is None else residual[s:e], **args)
-            if y is None:
-                y = torch.empty(M, ys.shape[1], device=x.device, dtype=ys.dtype)
-                rstd = torch.empty(M, device=x.device, dtype=rs.dtype)
-                mean = None if ms is None else torch.empty(M, device=x.device, dtype=ms.dtype)
-                aliases_x = ros is xs
-                if not aliases_x:
-                    residual_out = torch.empty(M, ros.shape[1], device=x.device, dtype=ros.dtype)
-            y[s:e] = ys
-            rstd[s:e] = rs
-            if mean is not None:
-                mean[s:e] = ms
-            if not aliases_x:
-                residual_out[s:e] = ros
-            del ys, ros
-        return y, None, mean, rstd, (x if aliases_x else residual_out), None, None, None
-
-    _layer_norm_fwd._firepfn_int32_safe = True
-    return _layer_norm_fwd
 
 
 def _patch_torch_layernorm():
@@ -106,17 +48,10 @@ def _patch_torch_layernorm():
 
 
 def patch() -> bool:
-    """Apply once per process. Returns True if mamba_ssm's layer norm was patched."""
+    """Apply once per process. Returns True if this call applied the patch."""
     global _patched
     if _patched:
         return False
     _patched = True
     _patch_torch_layernorm()
-    try:
-        import mamba_ssm.ops.triton.layer_norm as ln
-    except ImportError:
-        return False
-    if getattr(ln._layer_norm_fwd, "_firepfn_int32_safe", False):
-        return False
-    ln._layer_norm_fwd = _make_chunked(ln._layer_norm_fwd)
     return True

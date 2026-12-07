@@ -143,11 +143,25 @@ def _apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
     return torch.cat([x1 * cos - x2 * sin, x2 * cos + x1 * sin], dim=-1)
 
 
+def _broadcast_shapes(*shapes) -> torch.Size:
+    """torch.broadcast_shapes for plain shapes. torch's runs through torch._refs, whose first
+    call imports torch.fx.experimental.symbolic_shapes and sympy (~0.1 s of a fresh process)."""
+    n = max(len(s) for s in shapes)
+    out = [1] * n
+    for s in shapes:
+        for i, d in enumerate(s, start=n - len(s)):
+            if d != 1:
+                if out[i] not in (1, d):
+                    raise RuntimeError(f"shapes {shapes} are not broadcastable")
+                out[i] = d
+    return torch.Size(out)
+
+
 def _sdpa(q: Tensor, k: Tensor, v: Tensor, mask: Optional[Tensor]) -> Tensor:
     """SDPA over arbitrary, broadcastable batch dims. q: (..., H, Lq, d), k/v: (..., H, Lk, d),
     mask: (..., 1, 1, Lk) bool (True = attend) or None."""
     shapes = [q.shape[:-3], k.shape[:-3]] + ([mask.shape[:-3]] if mask is not None else [])
-    batch = torch.broadcast_shapes(*shapes)
+    batch = _broadcast_shapes(*shapes)
     q = q.expand(batch + q.shape[-3:]).reshape(-1, *q.shape[-3:])
     k = k.expand(batch + k.shape[-3:]).reshape(-1, *k.shape[-3:])
     v = v.expand(batch + v.shape[-3:]).reshape(-1, *v.shape[-3:])
@@ -365,16 +379,24 @@ class KumoTableEncoder(nn.Module):
 
         head_dim = dim // num_heads
         assert head_dim % 2 == 0, "RoPE needs an even head dimension"
-        self.register_buffer(
-            "rope_inv_freq", 1.0 / (rope_base ** (torch.arange(0, head_dim, 2).float() / head_dim)),
-            persistent=False,
-        )
+        self._rope_head_dim, self._rope_base = head_dim, rope_base
+        self.init_nonpersistent_buffers()
         self.col_blocks = nn.ModuleList([KumoInducedBlock(dim, num_heads, num_inds) for _ in range(num_blocks)])
         self.row_blocks = nn.ModuleList([
             KumoBlock(dim, num_heads, GatedLogScale(head_dim, num_heads, row_gate_hidden))
             for _ in range(num_blocks)
         ])
         self.out_norm = _RMSNorm(dim)
+
+    def init_nonpersistent_buffers(self):
+        """(Re)compute the buffers that checkpoints do not store (firepfn.loading.load_model
+        builds the model on the meta device and calls this after loading the weights)."""
+        d = self._rope_head_dim
+        self.register_buffer(
+            "rope_inv_freq",
+            1.0 / (self._rope_base ** (torch.arange(0, d, 2).float() / d)),
+            persistent=False,
+        )
 
     # ------------------------------------------------------------------ #
     #  helpers
