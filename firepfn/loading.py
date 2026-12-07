@@ -55,8 +55,17 @@ def _read(path: str) -> tuple[dict, dict, dict]:
 def load_model(path: str, device: str = "cpu") -> tuple[FirePFN, dict]:
     """-> (model in eval mode on `device`, complete model config)."""
     config, state, _ = _read(path)
-    model = FirePFN.from_config(config)
-    model.load_state_dict(state, strict=True)
+    # The random initialisation in from_config (~0.16 s for 56M parameters) would be overwritten:
+    # build on the meta device instead and take the checkpoint's tensors (assign=True).
+    with torch.device("meta"):
+        model = FirePFN.from_config(config)
+    model.load_state_dict(state, strict=True, assign=True)
+    for module in model.modules():            # buffers that checkpoints do not store
+        if hasattr(module, "init_nonpersistent_buffers"):
+            module.init_nonpersistent_buffers()
+    left = [n for n, t in (*model.named_parameters(), *model.named_buffers()) if t.is_meta]
+    if left:
+        raise RuntimeError(f"not in the checkpoint and not re-initialised: {left}")
     model.to(device).eval()
     return model, FirePFN.resolve_config(config)
 

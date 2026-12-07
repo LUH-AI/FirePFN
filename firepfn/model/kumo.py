@@ -365,16 +365,24 @@ class KumoTableEncoder(nn.Module):
 
         head_dim = dim // num_heads
         assert head_dim % 2 == 0, "RoPE needs an even head dimension"
-        self.register_buffer(
-            "rope_inv_freq", 1.0 / (rope_base ** (torch.arange(0, head_dim, 2).float() / head_dim)),
-            persistent=False,
-        )
+        self._rope_head_dim, self._rope_base = head_dim, rope_base
+        self.init_nonpersistent_buffers()
         self.col_blocks = nn.ModuleList([KumoInducedBlock(dim, num_heads, num_inds) for _ in range(num_blocks)])
         self.row_blocks = nn.ModuleList([
             KumoBlock(dim, num_heads, GatedLogScale(head_dim, num_heads, row_gate_hidden))
             for _ in range(num_blocks)
         ])
         self.out_norm = _RMSNorm(dim)
+
+    def init_nonpersistent_buffers(self):
+        """(Re)compute the buffers that checkpoints do not store (firepfn.loading.load_model
+        builds the model on the meta device and calls this after loading the weights)."""
+        d = self._rope_head_dim
+        self.register_buffer(
+            "rope_inv_freq",
+            1.0 / (self._rope_base ** (torch.arange(0, d, 2).float() / d)),
+            persistent=False,
+        )
 
     # ------------------------------------------------------------------ #
     #  helpers

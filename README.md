@@ -14,7 +14,7 @@ rows on one GPU.
 
 ## Install
 
-**Requirements:** Linux, an NVIDIA GPU with CUDA (the model runs Triton and Mamba kernels), and
+**Requirements:** Linux, an NVIDIA GPU with CUDA (the model runs Triton kernels), and
 Python 3.12 or 3.13.
 
 ```bash
@@ -24,16 +24,19 @@ python -m venv .venv && source .venv/bin/activate
 # 2. PyTorch >= 2.9.1, CUDA build (pick the command for your CUDA version on pytorch.org)
 pip install "torch>=2.9.1"
 
-# 3. mamba-ssm >= 2.3.2 (Mamba-3 kernels), built against the installed torch
-pip install "mamba-ssm>=2.3.2" --no-build-isolation
-
-# 4. FirePFN
+# 3. FirePFN
 pip install git+https://github.com/LUH-AI/FirePFN
 ```
 
-Building mamba-ssm from source takes a while. A prebuilt wheel from the
-[mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
-and CUDA versions is faster: `pip install <wheel-url>` before step 4.
+The Mamba-3 and Gated DeltaNet Triton kernels are vendored from
+[mamba-ssm](https://github.com/state-spaces/mamba) and
+[flash-linear-attention](https://github.com/fla-org/flash-linear-attention)
+(`firepfn/_vendor`), so there is no CUDA extension to build.
+
+**Kernel launch configurations.** FirePFN ships the Triton launch configuration of every kernel
+per GPU architecture (`firepfn/model/kernel_configs/`), so a fresh process does not spend seconds
+autotuning before the first prediction. On a GPU without a table, the kernels autotune at first
+use as usual; `python -m firepfn.model.kernel_autotune tune` creates the table for it.
 
 **Model weights.** The checkpoint is hosted at
 [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` downloads

@@ -17,10 +17,10 @@ dependencies = [
     "numpy>=1.26",
     "scikit-learn>=1.4",
     "einops",
-    "flash-linear-attention>=0.4.1",
+    "packaging",   # vendored fla kernels (version checks)
     "huggingface-hub",  # released FirePFN weights (and the Kumo-Tabular encoder for training)
-    # Mamba-3 kernels: mamba-ssm >= 2.3.2 (install the release wheel matching torch/CUDA, see README).
-    "mamba-ssm>=2.3.2; sys_platform == 'linux'",
+    # Mamba-3 / Gated DeltaNet Triton kernels are vendored from mamba-ssm and
+    # flash-linear-attention (firepfn/_vendor, tools/vendor_kernels.py): no CUDA extension to build.
 ]
 
 [project.optional-dependencies]
@@ -50,8 +50,8 @@ dev = [
 Repository = "https://github.com/LUH-AI/FirePFN"
 
 [tool.uv]
-# mamba-ssm 2.3.2 compiles its CUDA extension with -std=c++17, but torch >= 2.11 headers require
-# C++20; torch 2.10 also has prebuilt mamba-ssm wheels (cu12/cu13, x86_64/aarch64).
+# Was needed for mamba-ssm's CUDA extension (C++17 vs. torch >= 2.11's C++20 headers). The
+# vendored kernels are Triton only; kept until FirePFN is validated on torch >= 2.11.
 constraint-dependencies = ["torch<2.11"]
 
 # PyPI's aarch64 torch 2.10 wheels are CPU-only; take CUDA 13 wheels from the PyTorch index there
@@ -64,19 +64,19 @@ explicit = true
 [tool.uv.sources]
 torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" }]
 
-[tool.uv.extra-build-dependencies]
-# mamba-ssm's setup.py imports torch but does not declare it; build it against the runtime torch.
-mamba-ssm = [{ requirement = "torch", match-runtime = true }, "ninja", "packaging"]
-
 [tool.setuptools.dynamic]
 version = { attr = "firepfn.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["firepfn*"]
 
+[tool.setuptools.package-data]
+"firepfn.model" = ["kernel_configs/*.json"]
+"firepfn._vendor" = ["VENDORED.md", "*/LICENSE"]
+
 [tool.ruff]
 target-version = "py312"
-extend-exclude = ["results", "dev"]
+extend-exclude = ["results", "dev", "firepfn/_vendor"]
 
 [tool.ruff.lint]
 # Correctness only (syntax errors, undefined names, unused imports, ...); no style rules.

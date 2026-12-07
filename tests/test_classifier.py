@@ -3,10 +3,9 @@
 """Tests of FirePFNClassifier.
 
 The first group runs everywhere (CPU, no weights). The tests marked ``gpu`` fit the released model
-and are skipped unless a CUDA GPU, mamba-ssm and the checkpoint (downloaded from the Hugging Face
+and are skipped unless a CUDA GPU and the checkpoint (downloaded from the Hugging Face
 Hub, or ``FIREPFN_MODEL_PATH``) are available.
 """
-import importlib.util
 import sys
 import types
 
@@ -64,12 +63,13 @@ def test_predict_before_fit_raises():
 #  GPU: the released model
 # --------------------------------------------------------------------------------------------- #
 
-_HAS_KERNELS = torch.cuda.is_available() and importlib.util.find_spec("mamba_ssm") is not None
+# The Triton kernels are vendored (firepfn/_vendor): a CUDA GPU is all they need.
+_HAS_KERNELS = torch.cuda.is_available()
 
 
 def gpu(test):
-    """Mark a test as needing the GPU model; skipped without CUDA / mamba-ssm."""
-    test = pytest.mark.skipif(not _HAS_KERNELS, reason="needs a CUDA GPU and mamba-ssm")(test)
+    """Mark a test as needing the GPU model; skipped without CUDA."""
+    test = pytest.mark.skipif(not _HAS_KERNELS, reason="needs a CUDA GPU")(test)
     return pytest.mark.gpu(test)
 
 
