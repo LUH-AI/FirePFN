@@ -252,6 +252,7 @@ If you use FirePFN in your work or research, please cite our paper:
   title = {FirePFN: Fast In-Context Representation Encoding For Scaling Tabular PFNs},
   author = {Koch, Felix and Mladenovic, Sasa and Lindauer, Marius and Tischler, Benjamin and Wever, Marcel},
   year = {2026},
+  journal = {arXiv:2612.05628 [cs.LG]},
   url = {https://arxiv.org/abs/2612.05628}
 }
 ```
