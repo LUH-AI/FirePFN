@@ -7,6 +7,8 @@ out-of-memory error cannot affect later sizes):
 
 1. warmup: an untimed fit + predict_proba on independently drawn data of exactly the same shape
    (CUDA init, checkpoint loading, shape-specialised kernel autotuning, allocator growth);
+   ``--warmup-rows`` uses that many context rows instead, and 0 skips it (``warmup_time`` empty).
+   from about 16M rows on, the warmup takes only 1-4% longer than the timed run;
 2. timed: ``fit(X_train, y_train)`` then ``predict_proba(X_test)``, with a CUDA synchronize before
    every clock read; repeated while the timed total stays below ``--repeat-budget`` seconds (at
    most ``--max-repeats`` times) and the medians are reported.
@@ -74,14 +76,16 @@ def _worker(q, model_name, model_kwargs, n_train, a):
 
     row = {"model": model_name, "n_train": n_train, "status": "ok"}
     try:
-        Xw, yw, Xwt, _ = make_data(n_train, a["n_test"], a["n_features"], a["n_classes"],
-                                   seed=10_000 + n_train)
-        t = time.perf_counter()
-        m = make_model(model_kwargs).fit(Xw, yw)
-        m.predict_proba(Xwt)
-        _sync()
-        row["warmup_time"] = time.perf_counter() - t
-        del m, Xw, yw, Xwt
+        n_warm = n_train if a["warmup_rows"] is None else a["warmup_rows"]
+        if n_warm > 0:
+            Xw, yw, Xwt, _ = make_data(n_warm, a["n_test"], a["n_features"], a["n_classes"],
+                                       seed=10_000 + n_train)
+            t = time.perf_counter()
+            m = make_model(model_kwargs).fit(Xw, yw)
+            m.predict_proba(Xwt)
+            _sync()
+            row["warmup_time"] = time.perf_counter() - t
+            del m, Xw, yw, Xwt
 
         X, y, Xt, yt = make_data(n_train, a["n_test"], a["n_features"], a["n_classes"],
                                  seed=n_train)
@@ -159,6 +163,8 @@ def main(argv=None):
                     help="stop repeating once the timed seconds add up to more than this")
     ap.add_argument("--max-seconds", type=float, default=1800.0,
                     help="skip larger sizes after a fit + predict above this")
+    ap.add_argument("--warmup-rows", type=int, default=None,
+                    help="context rows of the untimed warmup (default: same as the timed run; 0: none)")
     ap.add_argument("--timeout", type=float, default=3 * 3600,
                     help="per-size process timeout, warmup included")
     args = ap.parse_args(argv)
@@ -178,7 +184,8 @@ def main(argv=None):
     stopped = not df.empty and bool(((df["status"] != "ok") | (total > args.max_seconds)).any())
 
     a = dict(n_test=args.n_test, n_features=args.n_features, n_classes=args.n_classes,
-             max_repeats=args.max_repeats, repeat_budget=args.repeat_budget)
+             max_repeats=args.max_repeats, repeat_budget=args.repeat_budget,
+             warmup_rows=args.warmup_rows)
     meta = dict(n_test=args.n_test, n_features=args.n_features, n_classes=args.n_classes,
                 n_cpus=len(os.sched_getaffinity(0)))
     ctx = mp.get_context("spawn")

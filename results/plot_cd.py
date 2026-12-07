@@ -16,10 +16,10 @@ from scipy.stats import friedmanchisquare, studentized_range
 
 try:  # python -m results.<script> (from the repo root)
     from .plot_pareto import (HERE, OURS_NAME, sc, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
-                             HOLLOW, evaluate, load_benchmark, model_color, save_fig)
+                             HOLLOW, evaluate, load_benchmark, model_color, save_fig, parse_cli)
 except ImportError:  # python <script>.py
     from plot_pareto import (HERE, OURS_NAME, sc, INK, MUTED, GRID, BENCH_NAMES, MODEL_COLORS,
-                            HOLLOW, evaluate, load_benchmark, model_color, save_fig)
+                            HOLLOW, evaluate, load_benchmark, model_color, save_fig, parse_cli)
 
 OUT = HERE / "figures" / "cd"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -138,4 +138,5 @@ def main():
 
 
 if __name__ == "__main__":
+    parse_cli(__doc__)
     main()

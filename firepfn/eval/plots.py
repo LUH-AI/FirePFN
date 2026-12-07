@@ -168,8 +168,8 @@ def _front_plot(data, x_col, y_col, maximize_y, ax, step):
 
 
 TIME_LABELS = {
-    "time_train_s_per_1K": "train time per 1K training samples (s)",
-    "time_infer_s_per_1K": "inference time per 1K test samples (s)",
+    "time_train_s_per_1K": "train time per 1K training data points (s)",
+    "time_infer_s_per_1K": "inference time per 1K test data points (s)",
 }
 
 
@@ -202,8 +202,8 @@ def improvability_vs_time(board: pd.DataFrame, time_col: str, out: Path):
 # ---------------------------------------------------------------------------------------------- #
 
 B300_GB = 268          # usable device memory reported by torch on the paper's GPU
-TIME_CAP_S = 1800      # a run above this ends a method's sweep
-STOP_LABEL = {"oom": "OOM", "error": "error", "timeout": "time limit", "over_budget": "> 30 min"}
+TIME_CAP_S = 7200      # a run above this ends a method's sweep
+STOP_LABEL = {"oom": "OOM", "error": "error", "timeout": "time limit", "over_budget": "> 2 h"}
 MEASURED = ("ok", "over_budget")   # over_budget rows hold valid timings (last size tried)
 
 
@@ -283,14 +283,14 @@ def runtime_scaling(files, out: Path, widths=(20, 200, 500)):
                 ax.text(1.1e2, TIME_CAP_S * 1.12, "30 min", fontsize=7, color=INK2)
                 ax.set_title(f"{F} features", fontsize=11, color=INK, loc="left")
                 if j == 0:
-                    ax.set_ylabel("fit + predict time (s), 1,000 test rows")
+                    ax.set_ylabel("fit + predict time (s), 1,000 test data points")
             else:
                 ax.axhline(B300_GB, color=INK2, lw=0.8, ls=(0, (4, 3)), zorder=1)
                 ax.text(1.1e2, B300_GB - 14, "B300 memory (268 GB)", fontsize=7, color=INK2)
                 ax.set_ylim(0, 290)
                 if j == 0:
                     ax.set_ylabel("peak GPU memory (GB)")
-                ax.set_xlabel("context (training) rows")
+                ax.set_xlabel("context (training) data points")
             ax.xaxis.set_major_locator(FixedLocator([10.0 ** k for k in range(2, 10) if 10.0 ** k <= x_max]))
             ax.xaxis.set_major_formatter(FuncFormatter(_fmt_rows))
             ax.xaxis.set_minor_locator(NullLocator())

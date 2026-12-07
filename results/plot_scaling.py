@@ -14,9 +14,9 @@ import pandas as pd
 import matplotlib.pyplot as plt
 
 try:  # python -m results.<script> (from the repo root)
-    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
+    from .plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig, parse_cli  # noqa: F401 (rcParams)
 except ImportError:  # python <script>.py
-    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig  # noqa: F401 (rcParams)
+    from plot_pareto import HERE, OURS, OURS_NAME, sc, sc_legend, INK, MUTED, GRID, MODEL_COLORS, load_results, save_fig, parse_cli  # noqa: F401 (rcParams)
 
 OUT = HERE / "figures" / "scaling"
 OUT.mkdir(parents=True, exist_ok=True)
@@ -85,7 +85,7 @@ def trend(size, time, n=200, robust_iters=3):
 def main():
     per_ds = load()
     plot_time(per_ds, "time", "End-to-end time (s)", "scaling_time.pdf")
-    plot_time(per_ds, "time_per_1k", "End-to-end time per 1K samples (s)",
+    plot_time(per_ds, "time_per_1k", "End-to-end time per 1K data points (s)",
               "scaling_time_per_1k.pdf", speedup_arrow=True)
     plot_time(per_ds, "time_per_test_ms", "End-to-end time per test example (ms)",
               "scaling_time_per_test.pdf", speedup_arrow=True)
@@ -175,7 +175,7 @@ def plot_time(per_ds, col, ylabel, filename, speedup_arrow=False,
     ax.set_yscale("log")
     lo, hi = per_ds["size"].min(), per_ds["size"].max()
     ax.set_xlim(lo / 1.6, hi * 1.6)
-    ax.set_xlabel("Number of training samples", color=INK, fontweight="bold")
+    ax.set_xlabel("Number of training data points", color=INK, fontweight="bold")
     ax.set_ylabel(ylabel, color=INK, fontweight="bold")
     for sp in ax.spines.values():
         sp.set_visible(True)
@@ -227,7 +227,7 @@ def plot_speedup(per_ds):
     ax.set_yticklabels([f"{t:g}×" for t in ax.get_yticks()])
     ax.minorticks_off()
     ax.set_xlim(size.min() / 1.6, size.max() * 1.6)
-    ax.set_xlabel("Number of training samples", color=INK, fontweight="bold")
+    ax.set_xlabel("Number of training data points", color=INK, fontweight="bold")
     text, kw = sc(f"Speedup of {OURS_NAME} over {ref_name}", bold=True, color=INK)
     ax.set_ylabel(text, **kw)
     for s in ax.spines.values():
@@ -249,4 +249,5 @@ def plot_speedup(per_ds):
 
 
 if __name__ == "__main__":
+    parse_cli(__doc__)
     main()

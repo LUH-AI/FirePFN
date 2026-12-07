@@ -1,12 +1,10 @@
-# FirePFN
+# FirePFN: Fast In-Context Representation Encoding <img alt="FirePFN logo" src="assets/firepfn-logo.png" align="right" height="250px">
 
-*FirePFN: Fast In-Context Representation Encoding for Scaling PFNs*.
-[Felix Koch](https://github.com/felixmkoch), [Sasa Mladenovic](https://github.com/sasa-ml), Marius Lindauer, Benjamin Tischler, and [Marcel Wever](https://github.com/mwever). Arxiv 2026
+[Felix Koch](https://github.com/felixmkoch), [Sasa Mladenovic](https://github.com/sasa-ml), Marius Lindauer, Benjamin Tischler, and [Marcel Wever](https://github.com/mwever). *FirePFN: Fast In-Context Representation Encoding for Scaling PFNs.* [Arxiv 2026](https://arxiv.org/abs/2612.05628)
 
 FirePFN is a tabular foundation model for in-context classification. A frozen, pretrained
 Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes the context rows:
-bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks in the pattern
-`ssm, ssm, attn, ssm, deltanet, attn`. Query rows then read the context through a cross-attention
+bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks. Query rows then read the context through a cross-attention
 with a length-aware temperature, and a decoder predicts up to 10 classes; more classes are handled
 by a balanced class tree with at most 10 classes per node. The model was trained only on synthetic tables from the TabICLv2
 `graph_scm` prior. Its cost is linear in the number of context rows, and it handles millions of
@@ -38,6 +36,7 @@ per GPU architecture (`firepfn/model/kernel_configs/`), so a fresh process does 
 autotuning before the first prediction. On a GPU without a table, the kernels autotune at first
 use as usual; `python -m firepfn.model.kernel_autotune tune` creates the table for it.
 
+
 **Model weights.** The checkpoint is hosted at
 [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` downloads
 it on first use and caches it (`~/.cache/huggingface`, or `$HF_HOME`). On machines without
@@ -61,7 +60,7 @@ print('accuracy:', FirePFNClassifier().fit(X_tr, y_tr).score(X_te, y_te))
 "
 ```
 
-Extras: `fire-pfn[train]` for training and `fire-pfn[eval]` for the benchmarks (see
+Extras: `FirePFN[train]` for training and `FirePFN[eval]` for the benchmarks (see
 [Training](#training) and [Evaluation](#evaluation)).
 
 ## Usage
@@ -119,10 +118,11 @@ with a single buffer of 4 KiB per context row: one ensemble member, at 20 featur
 242 GB at 56M rows. When that buffer, plus 40 GiB of working memory, does not fit into the GPU
 memory still free, FirePFN keeps it in page-locked host memory instead and copies one block of rows
 to the GPU at a time. The predictions are bit-identical, and the run is about 25-30% slower. On one
-B300 at 20 features, this happens from about 58M rows on: 64M / 96M / 100M / 128M rows then take
-968 / 1449 / 1512 / 1934 s at 29 / 34 / 35 / 45 GB of GPU memory. The host needs the buffer's size
-in free RAM: 244 / 366 / 381 / 488 GiB at 64M / 96M / 100M / 128M rows. Wider
-tables, smaller or shared GPUs, and further ensemble members, whose buffers stay on the GPU for
+B300 at 20 features, this happens from about 58M rows on: 64M / 96M / 100M / 128M / 150M / 256M /
+450M rows then take 968 / 1449 / 1512 / 1934 / 2271 / 3943 / 7027 s at 29 / 34 / 35 / 45 / 53 / 90 /
+64 GB of GPU memory. The host needs the buffer's size in free RAM: 244 / 366 / 381 / 488 / 572 / 977 /
+1717 GiB at 64M / 96M / 100M / 128M / 150M / 256M / 450M rows, so host RAM sets the limit: 450M rows
+used about 1.8 TiB of the B300 node's 2 TiB. Wider tables, smaller or shared GPUs, and further ensemble members, whose buffers stay on the GPU for
 prediction, switch earlier.
 
 Environment variables:
@@ -139,7 +139,7 @@ Environment variables:
 ## Training
 
 ```bash
-pip install "fire-pfn[train] @ git+https://github.com/LUH-AI/FirePFN"
+pip install --pre "FirePFN[train]"
 # stage 1: from scratch (Kumo-Tabular encoder downloaded from Hugging Face and frozen), 4 GPUs
 torchrun --nproc_per_node=4 -m firepfn.train --config stage1 --out runs/stage1
 # stage 2: context-bucket schedule up to 32768 context rows, 8 GPUs
@@ -164,9 +164,10 @@ hyperparameters.
 ## Evaluation
 
 ```bash
-pip install "fire-pfn[eval] @ git+https://github.com/LUH-AI/FirePFN"
+# TabArena and bencheval are not on PyPI: install them first
 pip install "tabarena @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=tabarena"
 pip install "bencheval @ git+https://github.com/autogluon/tabarena.git@1a394bd1d4e656c2834ac0b3c4cf0db9ed105400#subdirectory=bencheval"
+pip install --pre "FirePFN[eval]"
 
 # TabArena classification tasks (OpenML suite 457), official splits; resumes from --output
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache
@@ -193,7 +194,7 @@ Inpriora, Seldon-Mini, LightPFN 1.5), all run with the same harness:
 | `results/talent/` | TALENT | 200 | 1 |
 | `results/beyondarena/` | BeyondArena (random, grouped and temporal splits) | 98 | up to 5 repeats x 3 folds |
 | `results/ramanbench/` | RamanBench | 21 | 3 folds |
-| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; FirePFN at 20 features up to 128M rows) | -- | -- |
+| `results/runtime/` | runtime scaling (20 / 200 / 500 features, up to 20M rows; at 20 features FirePFN up to 450M rows, CatBoost and XGBoost up to 256M rows) | -- | -- |
 
 All raw results were obtained with single estimators only, for FirePFN and the baselines alike:
 FirePFN with `n_estimators=1` (one ensemble member, not the default of two), every
@@ -209,8 +210,13 @@ streaming context path (more than 262,144 rows), and `token_recompute` the rows 
 full token buffer no longer fit on the GPU, so the encoder recomputed its column summaries in extra
 passes over the context (16M rows and up at 20 features, 4M and up at 200 / 500 features; markedly
 slower per row). These two columns were added after the runs, from the code's thresholds and the
-drop in peak GPU memory; `python -m firepfn.eval.runtime` now records all four itself. The 128M row is marked `over_budget` (fit +
-predict above 30 minutes), a valid measurement.
+drop in peak GPU memory; `python -m firepfn.eval.runtime` now records all four itself. The 128M, 150M, 256M and 450M
+rows are marked `over_budget` (fit + predict above 30 minutes); they are valid measurements.
+At 20 features, CatBoost, XGBoost, TabPFNv2.5, TabPFN 3.5 Fast, TabDPT 1.3 and Kumo-Tabular Small
+were continued past their first over-30-minute size with a 2 h per-run budget (and 15 instead of
+14 CPU cores for the added rows); their rows above 30 minutes are likewise marked `over_budget`.
+The TabPFN 3.5 Fast run at 8M rows completed but returned degenerate predictions (ROC AUC 0.5,
+noted in `error`); its timing is kept.
 
 Splits a method could not run (out of memory, time limit, class limit) are filled with
 RandomForest's scores, as on the TabArena leaderboard; the analysis reports how many. The leaderboard
@@ -236,3 +242,16 @@ Apache-2.0, MIT or BSD-3-Clause (TabICL); see [THIRD_PARTY_LICENSES.md](THIRD_PA
 The trained FirePFN weights are also BSD-3-Clause. The released checkpoints additionally contain
 NVIDIA's frozen Kumo-Tabular encoder (the `table_encoder.*` parameters, about 10M of 55.7M), which
 stays under [OpenMDW-1.1](LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt).
+
+## Citation
+
+If you use FirePFN in your work or research, please cite our paper:
+
+```
+@article{koch2026firepfn,
+  title = {FirePFN: Fast In-Context Representation Encoding For Scaling Tabular PFNs},
+  author = {Koch, Felix and Mladenovic, Sasa and Lindauer, Marius and Tischler, Benjamin and Wever, Marcel},
+  year = {2026},
+  url = {https://arxiv.org/abs/2612.05628}
+}
+```
