@@ -20,8 +20,9 @@ from __future__ import annotations
 import importlib
 import os
 
-_MODULES = ("fla.modules.l2norm", "fla.modules.fused_norm_gate", "fla.modules.layernorm",
-            "fla.modules.convolution", "fla.modules.token_shift")
+_V = "firepfn._vendor.fla.modules."
+_MODULES = (_V + "norm.l2norm", _V + "norm.fused_norm_gate", _V + "norm.layernorm",
+            _V + "causal_conv1d.ops")
 _patched = False
 
 

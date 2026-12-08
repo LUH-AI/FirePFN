@@ -13,6 +13,8 @@ All of these licenses allow redistribution within a BSD-3-Clause project.
 | `firepfn/model/hydra2.py` | [goombalab/hydra](https://github.com/goombalab/hydra) `hydra.py`, built on [state-spaces/mamba](https://github.com/state-spaces/mamba) (Mamba-2/3) | MIT AND Apache-2.0 |
 | `firepfn/model/_mamba_block.py` | state-spaces/mamba `mamba_ssm/modules/block.py` (Block), `mamba_ssm/models/mixer_seq_simple.py` (`_init_weights`) | Apache-2.0 |
 | `firepfn/train/_tabicl_dataset.py` | [TabICL](https://github.com/soda-inria/tabicl) 2.2.0 `src/tabicl/prior/_dataset.py` (prior dataset / batching; modified: forced per-call shapes for the context-bucket schedule, number of classes per subgroup, bounded rejection loop) | BSD-3-Clause |
+| `firepfn/_vendor/mamba_ssm/` | [state-spaces/mamba](https://github.com/state-spaces/mamba) 2.3.2.post1: Mamba-3 SISO Triton scan (`ops/triton/mamba3/`), gated RMSNorm (`ops/triton/layernorm_gated.py`); vendored by `tools/vendor_kernels.py` (modified: imports, `triton.autotune` replaced by shipped launch configurations) | Apache-2.0 |
+| `firepfn/_vendor/fla/` | [fla-org/flash-linear-attention](https://github.com/fla-org/flash-linear-attention) 0.6.1: Gated DeltaNet layer and the kernels it uses (list in `firepfn/_vendor/VENDORED.md`); vendored by `tools/vendor_kernels.py` (modified: imports, `triton.autotune` replaced by shipped launch configurations, no optional backends for string-dispatched ops) | MIT |
 | `firepfn/ensemble.py` | [TabPFN v1](https://github.com/PriorLabs/TabPFN/tree/aacce02) (2022) `tabpfn/scripts/transformer_prediction_interface.py`: ensemble members built from class and feature shifts | Apache-2.0 |
 
 The TabPFN v1 code was released under plain Apache-2.0 (LICENSE added 2022-10-25, upstream commit
@@ -27,10 +29,8 @@ Every other file in `firepfn/` is original work under BSD-3-Clause.
 | Package | License | Used for |
 |---|---|---|
 | `torch`, `triton` | BSD-3 / MIT | everything |
-| `mamba-ssm` | Apache-2.0 | Mamba-3 SISO scan, gated RMSNorm, fused LayerNorm kernels |
-| `flash-linear-attention` (`fla`) | MIT | Gated DeltaNet layer and kernels |
 | `tabicl` == 2.2.0 (training only) | BSD-3-Clause | TabICLv2 `graph_scm` synthetic prior (all prior modules except `_dataset.py`, which is in this repo) |
-| `numpy`, `scikit-learn`, `einops` | BSD / MIT | |
+| `numpy`, `scikit-learn`, `einops`, `packaging` | BSD / MIT / Apache-2.0 or BSD | |
 | `tabarena` (evaluation only, from GitHub) | Apache-2.0 | TabArena tasks and official splits |
 | `openml`, `pandas`, `matplotlib`, `adjustText` (evaluation only) | BSD-3 / BSD-3 / PSF-based / MIT | data download, analysis, plots |
 

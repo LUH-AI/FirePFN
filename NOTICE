@@ -25,6 +25,18 @@ This product includes software developed by third parties:
   Licensed under the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt).
   https://github.com/state-spaces/mamba
 
+* Mamba Triton kernels, mamba-ssm 2.3.2.post1 (firepfn/_vendor/mamba_ssm: Mamba-3 SISO scan,
+  gated RMSNorm), vendored with modified imports and autotuning (tools/vendor_kernels.py)
+  Copyright (c) 2023-2025 Tri Dao, Albert Gu.
+  Licensed under the Apache License, Version 2.0 (firepfn/_vendor/mamba_ssm/LICENSE).
+  https://github.com/state-spaces/mamba
+
+* flash-linear-attention 0.6.1 (firepfn/_vendor/fla: Gated DeltaNet layer and Triton kernels),
+  vendored with modified imports and autotuning (tools/vendor_kernels.py)
+  Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li.
+  MIT License (firepfn/_vendor/fla/LICENSE).
+  https://github.com/fla-org/flash-linear-attention
+
 * TabPFN v1, 2022 release (firepfn/ensemble.py)
   Copyright 2022 Noah Hollmann, Samuel Müller, Katharina Eggensperger, Frank Hutter.
   Licensed under the Apache License, Version 2.0 (LICENSES/Apache-2.0.txt).

@@ -28,10 +28,8 @@ import torch.nn.functional as F
 
 from einops import rearrange, repeat
 
-try:
-    from mamba_ssm.ops.triton.layernorm_gated import RMSNorm as RMSNormGated
-except ImportError:
-    RMSNormGated = None
+# Vendored from mamba-ssm (firepfn/_vendor, see tools/vendor_kernels.py).
+from firepfn._vendor.mamba_ssm.ops.triton.layernorm_gated import RMSNorm as RMSNormGated
 
 _INT32_MAX = 2**31 - 1
 
@@ -56,14 +54,14 @@ def _gated_norm_int32_safe(norm, y, z):
     return out.view(*y.shape[:-1], out.shape[-1])
 
 
-# mamba_ssm's fused layer norm indexes rows in int32 (silently wrong beyond ~2.8M context rows);
-# every model that builds Hydra2 blocks also runs those norms over the context.
+# torch.nn.LayerNorm is wrong beyond 2**32 elements; every model that builds Hydra2 blocks also
+# runs those norms over the context.
 from firepfn.model import int32_safe as _int32_safe
 from firepfn.model.stream_infer import infer_segment_rows, use_segmented_inference
 _int32_safe.patch()
 
-# Mamba-3 SISO scan kernel (mamba-ssm >= 2.3.2 with Mamba-3).
-from mamba_ssm.ops.triton.mamba3.mamba3_siso_combined import mamba3_siso_combined
+# Mamba-3 SISO scan kernel (vendored from mamba-ssm 2.3.2.post1).
+from firepfn._vendor.mamba_ssm.ops.triton.mamba3.mamba3_siso_combined import mamba3_siso_combined
 
 
 class Hydra2(nn.Module):
