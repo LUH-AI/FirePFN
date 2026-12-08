@@ -31,9 +31,11 @@ The Mamba-3 and Gated DeltaNet Triton kernels are vendored from
 [flash-linear-attention](https://github.com/fla-org/flash-linear-attention)
 (`firepfn/_vendor`), so there is no CUDA extension to build.
 
-**Kernel launch configurations.** FirePFN ships the Triton launch configuration of every kernel
-per GPU architecture (`firepfn/model/kernel_configs/sm_XY.json`), so a fresh process does not
-spend seconds autotuning before the first prediction.
+**Kernel launch configurations.**  FirePFN ships the Triton launch configuration of every kernel
+per GPU architecture (`firepfn/model/kernel_configs/`), so a fresh process does not spend seconds
+autotuning before the first prediction. Tables are included for sm_80 (A100), sm_89 (L40S),
+sm_90 (H100/H200), sm_103 (B300) and sm_121 (GB10). On a GPU without a table, the kernels autotune at first
+use as usual; `python -m firepfn.model.kernel_autotune tune` creates the table for it.
 
 *Other GPUs.* On a GPU without a shipped table, FirePFN warns once, and the first fit of a process
 autotunes every kernel key a fit can reach before it touches the data
@@ -62,6 +64,16 @@ machine's table (see above) has the same format and can be shipped as well.
 `FIREPFN_AUTOTUNE=strict` makes any key missing from the shipped table an error (for CI),
 `FIREPFN_AUTOTUNE=runtime` ignores all tables.
 
+The Mamba-3 and Gated DeltaNet Triton kernels are vendored from
+[mamba-ssm](https://github.com/state-spaces/mamba) and
+[flash-linear-attention](https://github.com/fla-org/flash-linear-attention)
+(`firepfn/_vendor`), so there is no CUDA extension to build.
+
+**Kernel launch configurations.**
+
+Building mamba-ssm from source takes a while. A prebuilt wheel from the
+[mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
+and CUDA versions is faster: `pip install <wheel-url>` before step 4.
 
 **Model weights.** The checkpoint is hosted at
 [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` downloads
