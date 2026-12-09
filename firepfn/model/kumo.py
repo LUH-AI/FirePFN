@@ -69,6 +69,7 @@ from firepfn.model.triton_rmsnorm import rms_norm as _rms_norm  # noqa: E402  (F
 from firepfn.model.triton_rope import apply_rope as _fused_rope  # noqa: E402  (None if not applicable)
 from firepfn.model.triton_rope import gated_log_scale as _fused_gate, gate_enabled as _gate_on  # noqa: E402
 from firepfn.model import kumo_lean as _lean  # noqa: E402  (low-traffic no-grad blocks; FIREPFN_LEAN_KUMO=0 disables)
+from firepfn.model.triton_kumo_block import block_tail as _fused_block_tail  # noqa: E402  (None if not applicable)
 
 
 def _gate_fusable(q: Tensor) -> bool:
