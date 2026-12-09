@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025-2026, the FirePFN authors.
 """FirePFN: a tabular foundation model for in-context classification."""
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 
 from firepfn.classifier import FirePFNClassifier  # noqa: E402
 
