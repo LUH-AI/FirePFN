@@ -11,6 +11,13 @@ the context rows + query -> context cross-attention + MLP decoder.
     query rows:                         query_proj
       -> CrossAttention(query, context) -> decoder -> logits (Q, B, n_out)
 
+Regression (``regression_head="quantiles"``, FirePFN regressor): the labels are the context-
+standardized targets z (firepfn.model.regression.normalize_targets). The encoder uses Kumo's
+regressor label path (Linear on z), the context rows get a linear label embedding of z plus a task
+vector, the query rows the task vector; instead of the decoder, the regression head
+(firepfn.model.regression) predicts 999 quantiles of z per query row (Q, B, 999) from the
+cross-attention output and [z, z^2] moments retrieved from the context.
+
 Features are zero-padded on the right everywhere (prior batches, inference inputs), and real
 columns are never all-zero after constant-feature removal, so a table's column count is the index
 of its last column with a non-zero (or non-finite) cell + 1 (``_num_columns``). The batch is
@@ -32,6 +39,7 @@ from firepfn.model import stream_infer
 from firepfn.model.backbone import Backbone
 from firepfn.model.cross_attention import CrossAttention
 from firepfn.model.kumo import KumoTableEncoder, from_sdm_state_dict
+from firepfn.model.regression import RegressionModules
 
 
 def kumo_norm_stats(x: Tensor, train_size: int, threshold: float = 4.0):
@@ -112,10 +120,13 @@ class FirePFN(nn.Module):
         # head
         cross_attn_len_temp: bool = True,
         center_logits: bool = True,
+        regression: bool = False,
+        reg_head_hidden: int = 256,
         device=None,
         dtype=None,
     ):
         super().__init__()
+        self.regression = regression
         self.max_classes = max_classes
         self.num_readout = num_readout
         self.center_logits = center_logits
@@ -137,12 +148,14 @@ class FirePFN(nn.Module):
             checkpoint_cells=kumo_checkpoint_cells,
             recompute=kumo_recompute,
             recompute_min_elems=kumo_recompute_min_elems,
+            regression=regression,
         )
         if kumo_frozen:
             self.table_encoder.requires_grad_(False)
             self.table_encoder.eval()
-        # Label embedding added to the context rows on top of the encoder's own (target-aware) one.
-        self.col_y_encoder = LabelEmbedding(max_classes, ninp)
+        # Label embedding added to the context rows on top of the encoder's own (target-aware) one
+        # (regression: RegressionModules.col_label).
+        self.col_y_encoder = None if regression else LabelEmbedding(max_classes, ninp)
 
         self.backbone = Backbone(
             d_model=ninp, layer_pattern=layer_pattern, ssm_config=ssm_config or {},
@@ -154,7 +167,12 @@ class FirePFN(nn.Module):
         self.query_proj = nn.Linear(ninp, ninp)
         self.context_proj = nn.Linear(ninp, ninp)
         self.cross_attn = CrossAttention(ninp, num_heads, len_temp=cross_attn_len_temp)
-        self.decoder = nn.Sequential(nn.Linear(ninp, nhid), nn.GELU(), nn.Linear(nhid, n_out))
+        if regression:
+            self.decoder = None
+            self.reg = RegressionModules(ninp, num_heads, len_temp=cross_attn_len_temp, hidden=reg_head_hidden)
+        else:
+            self.decoder = nn.Sequential(nn.Linear(ninp, nhid), nn.GELU(), nn.Linear(nhid, n_out))
+            self.reg = None
 
     # ------------------------------------------------------------------ #
     #  Construction / weights
@@ -172,7 +190,11 @@ class FirePFN(nn.Module):
         "kumo_checkpoint_cells": True, "kumo_recompute": False, "kumo_recompute_min_elems": 0,
         "kumo_frozen": False, "kumo_input_norm": False, "kumo_clip_sigma": 4.0,
         "cross_attn_len_temp": False, "center_logits": False,
+        "regression_head": None, "reg_head_hidden": 256,
     }
+    # Classification-only modules: training checkpoints of regression runs still hold them (built,
+    # frozen and unused there); the regression model does not have them.
+    CLASSIFICATION_ONLY_PREFIXES = ("decoder.", "col_y_encoder.", "table_encoder.y_emb.")
 
     @classmethod
     def resolve_config(cls, config: dict) -> dict:
@@ -190,6 +212,8 @@ class FirePFN(nn.Module):
     def from_config(cls, config: dict, device=None) -> "FirePFN":
         """Build from a training config or a release model config (see `resolve_config`)."""
         c = cls.resolve_config(config)
+        if c["regression_head"] not in (None, "quantiles"):
+            raise ValueError(f"regression_head must be None or 'quantiles', got {c['regression_head']!r}")
         return cls(
             n_out=c["max_num_classes"],
             ninp=c["emsize"],
@@ -221,6 +245,8 @@ class FirePFN(nn.Module):
             kumo_clip_sigma=c["kumo_clip_sigma"],
             cross_attn_len_temp=c["cross_attn_len_temp"],
             center_logits=c["center_logits"],
+            regression=c["regression_head"] == "quantiles",
+            reg_head_hidden=c["reg_head_hidden"],
             device=device,
             dtype=config.get("dtype", None),
         )
@@ -268,10 +294,11 @@ class FirePFN(nn.Module):
         num_columns, C = self._num_columns(x_bf)
         return x_bf[..., :C], num_columns
 
-    @staticmethod
-    def _labels(y: Tensor) -> Tensor:
-        # Tables a prior masked to y=-100 (loss ignore_index) are embedded as class 0.
-        return torch.nan_to_num(y, nan=0.0).clamp(min=0)
+    def _labels(self, y: Tensor) -> Tensor:
+        # Regression: y is the float target z. Classification: tables a prior masked to y=-100
+        # (loss ignore_index) are embedded as class 0.
+        y = torch.nan_to_num(y, nan=0.0)
+        return y if self.regression else y.clamp(min=0)
 
     def _decode(self, x: Tensor) -> Tensor:
         """(B, Q, ninp) -> logits (Q, B, n_out). Centering (softmax-invariant) removes the one
@@ -287,7 +314,8 @@ class FirePFN(nn.Module):
 
     def forward(self, x: Tensor, y: Tensor, single_eval_pos: int) -> Tensor:
         """x (T, B, H) features, y (T, B) or (N, B) labels, rows [0, single_eval_pos) are the
-        context. Returns logits (T - single_eval_pos, B, n_out) for the remaining rows."""
+        context. Returns logits (T - single_eval_pos, B, n_out) for the remaining rows
+        (regression: y = z, returns (T - single_eval_pos, B, 999) quantiles of z)."""
         n = single_eval_pos
         x_bf, num_columns = self._prepare(x)
         y = self._labels(y)
@@ -295,6 +323,14 @@ class FirePFN(nn.Module):
             x_bf, _ = self._encoder_input(x_bf, n)
             encoded = self.table_encoder(x_bf, y.permute(1, 0)[:, :n], num_columns=num_columns)
         encoded = encoded.float()                                          # (B, T, ninp)
+        if self.regression:
+            task = self.reg.task.to(encoded.dtype)
+            context = encoded[:, :n] + self.reg.label(y[:n]).permute(1, 0, 2) + task
+            query = encoded[:, n:] + task
+            context_hidden = self.context_proj(self.backbone(context))
+            query_aligned = self.query_proj(query)
+            conditioned = self.cross_attn(query_aligned, context_hidden)
+            return self.reg.decode(query_aligned, context_hidden, conditioned, y[:n].permute(1, 0).float())
         context = encoded[:, :n] + self.col_y_encoder(y[:n].long()).permute(1, 0, 2)
         query = encoded[:, n:]
         context_hidden = self.context_proj(self.backbone(context))
@@ -320,9 +356,15 @@ class FirePFN(nn.Module):
         rows, enc_cache = self.table_encoder.encode_context(x_bf, y.permute(1, 0), num_columns=num_columns)
         context = rows.float()
         del rows   # don't hold the encoder output next to `context` through the backbone
-        context += self.col_y_encoder(y.long()).permute(1, 0, 2)
-        return {"width": x_bf.shape[-1], "num_columns": num_columns, "encoder": enc_cache,
-                "norm": norm_stats, "context_hidden": self.context_proj(self.backbone(context))}
+        if self.regression:
+            context += self.reg.label(y).permute(1, 0, 2) + self.reg.task.to(context.dtype)
+        else:
+            context += self.col_y_encoder(y.long()).permute(1, 0, 2)
+        cache = {"width": x_bf.shape[-1], "num_columns": num_columns, "encoder": enc_cache,
+                 "norm": norm_stats, "context_hidden": self.context_proj(self.backbone(context))}
+        if self.regression:
+            cache["z_ctx"] = y.permute(1, 0).float()                       # (B, N)
+        return cache
 
     @torch.no_grad()
     def _build_context_cache_stream(self, x_ctx: Tensor, y_ctx: Tensor) -> dict:
@@ -351,7 +393,10 @@ class FirePFN(nn.Module):
 
         def write(s, e, rows):
             r = rows.float()
-            r += self.col_y_encoder(y[:, s:e].long())
+            if self.regression:
+                r += self.reg.label(y[:, s:e]) + self.reg.task.to(r.dtype)
+            else:
+                r += self.col_y_encoder(y[:, s:e].long())
             buf[:, s:e] = r
 
         enc = self.table_encoder
@@ -373,13 +418,17 @@ class FirePFN(nn.Module):
                 x_bf, y, write, num_columns=num_columns, pre=pre,
                 chunk_elems=stream_infer.stream_chunk_elems(), summary_rows=stream_infer.stream_summary_rows())
         stream_infer.backbone_inplace(self.backbone, buf, stream_infer.infer_segment_rows(), out_fn=self.context_proj)
-        return {"width": C, "num_columns": num_columns, "encoder": enc_cache, "norm": norm_stats,
-                "context_hidden": buf}
+        cache = {"width": C, "num_columns": num_columns, "encoder": enc_cache, "norm": norm_stats,
+                 "context_hidden": buf}
+        if self.regression:
+            cache["z_ctx"] = y.float()                                     # (B, N)
+        return cache
 
     @torch.no_grad()
     def predict_from_cache(self, cache: dict, x_q: Tensor) -> Tensor:
-        """Logits (M, B, n_out) for query rows x_q (M, B, H) against a build_context_cache()
-        result. Query rows are independent, so they run in chunks (bounded encoder tokens)."""
+        """Logits (M, B, n_out) (regression: quantiles of z, (M, B, 999)) for query rows x_q
+        (M, B, H) against a build_context_cache() result. Query rows are independent, so they run
+        in chunks (bounded encoder tokens)."""
         qc = stream_infer.query_chunk_rows()
         if qc > 0:
             qc = max(1, qc // max(x_q.shape[1], 1))       # budget is query rows x tables
@@ -393,4 +442,9 @@ class FirePFN(nn.Module):
         if self.kumo_input_norm:
             x_bf, _ = self._encoder_input(x_bf, 0, cache["norm"])
         rows = self.table_encoder.encode_queries(x_bf, cache["encoder"], num_columns=cache["num_columns"]).float()
+        if self.regression:
+            rows = rows + self.reg.task.to(rows.dtype)
+            query_aligned = self.query_proj(rows)
+            conditioned = self.cross_attn(query_aligned, cache["context_hidden"])
+            return self.reg.decode(query_aligned, cache["context_hidden"], conditioned, cache["z_ctx"])
         return self._decode(self.cross_attn(self.query_proj(rows), cache["context_hidden"]))

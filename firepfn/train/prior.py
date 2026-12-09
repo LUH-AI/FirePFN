@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Copyright (c) 2025-2026, the FirePFN authors.
-"""Synthetic training data: the TabICLv2 graph_scm prior (``tabicl`` package) as a DataLoader."""
+"""Synthetic training data: the TabICLv2 graph_scm prior (``tabicl`` package) as a DataLoader.
+Regression configs (``tabicl_regression``) draw the same tables with continuous targets."""
 from __future__ import annotations
 
 import math
@@ -40,7 +41,8 @@ def build_prior_dataset(cfg: dict) -> PriorDataset:
         max_train_size=cfg["tabicl_max_train_size"],
         replay_small=False,
         prior_type=cfg["tabicl_prior_type"],
-        regression=False,
+        # continuous targets (outlier-clipped and standardized by the prior, no class assignment)
+        regression=bool(cfg.get("tabicl_regression", False)),
         config=prior_config,
         n_jobs=1,   # parallelism comes from the DataLoader workers
         device="cpu",

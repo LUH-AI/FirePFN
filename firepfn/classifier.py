@@ -131,6 +131,8 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
             from firepfn.model.fla_autotune import patch as _patch_fla
             _patch_fla()
             _model_cache[key] = load_model(path, device=device)
+        if _model_cache[key][0].regression:
+            raise ValueError(f"{path} is a regression checkpoint; use FirePFNRegressor")
         return _model_cache[key]
 
     def _autocast(self):

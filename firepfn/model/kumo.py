@@ -30,7 +30,9 @@ Main components (as in sdm):
     axis (n = readout tokens + valid columns), none for rows -> inducing points;
   * per-table column counts: feature groups wrap around each table's own columns and padded
     columns are masked out of row attention;
-  * labels >= max_classes raise instead of being folded onto other classes.
+  * labels >= max_classes raise instead of being folded onto other classes;
+  * regression (Kumo's regressor release): the context-standardized target z enters through a
+    bias-free Linear(1, D) (sdm's y_lin) instead of the class embedding.
 
 Efficiency (training is gradient-enabled; everything else takes the no-grad path):
   * the group's cells share one Linear, so the projection runs on the per-group SUM of the sin/cos
@@ -65,6 +67,7 @@ _MAX_SDPA_BATCH = 65_535
 from firepfn.model.triton_rmsnorm import rms_norm as _rms_norm  # noqa: E402  (F.rms_norm; fused when no grad)
 from firepfn.model.triton_rope import apply_rope as _fused_rope  # noqa: E402  (None if not applicable)
 from firepfn.model.triton_rope import gated_log_scale as _fused_gate, gate_enabled as _gate_on  # noqa: E402
+from firepfn.model import kumo_lean as _lean  # noqa: E402  (low-traffic no-grad blocks; FIREPFN_LEAN_KUMO=0 disables)
 
 
 def _gate_fusable(q: Tensor) -> bool:
@@ -356,9 +359,11 @@ class KumoTableEncoder(nn.Module):
         recompute_min_elems: int = 0,
         recompute_chunk_elems: int = 2**26,
         infer_chunk_elems: int = 2**26,
+        regression: bool = False,
     ):
         super().__init__()
         self.dim = dim
+        self.regression = regression
         self.num_readout = num_readout
         self.max_classes = max_classes
         self.checkpoint_cells = checkpoint_cells
@@ -373,7 +378,11 @@ class KumoTableEncoder(nn.Module):
         self.infer_chunk_elems = infer_chunk_elems
 
         self.cell = KumoCellEmbedding(dim, group_size, num_frequencies, categorical)
-        self.y_emb = nn.Embedding(max_classes, dim)
+        # Labels of the context rows: class embedding, or for regression a bias-free Linear(1, D)
+        # on the context-standardized target (the only tensor in which Kumo-Tabular's regressor
+        # row embedding differs from the classifier's).
+        self.y_emb = None if regression else nn.Embedding(max_classes, dim)
+        self.y_lin = nn.Linear(1, dim, bias=False) if regression else None
         self.readout_tokens = nn.Parameter(torch.empty(num_readout, dim))
         nn.init.trunc_normal_(self.readout_tokens, std=0.02)
 
@@ -425,10 +434,14 @@ class KumoTableEncoder(nn.Module):
         return torch.where(missing, impute_mean, x), missing, impute_mean
 
     def _label_emb(self, y: Tensor) -> Tensor:
-        """(B, R_train) class indices -> (B, R_train, D)."""
+        """(B, R_train) class indices (or z for regression) -> (B, R_train, D)."""
+        if self.regression:
+            return self.y_lin(y.float().unsqueeze(-1).to(self.y_lin.weight.dtype))
         return self.y_emb(y.long())
 
     def _check_labels(self, y: Tensor):
+        if self.regression:
+            return
         if not self.training and y.numel() and int(y.max()) >= self.max_classes:
             raise ValueError(
                 f"label {int(y.max())} >= max_classes={self.max_classes}: the Kumo encoder does not fold "
@@ -547,16 +560,26 @@ class KumoTableEncoder(nn.Module):
         summaries = []
         row_step = max(1, self.infer_chunk_elems // max(B * (K + C) * D, 1))
         last = len(self.col_blocks) - 1
+        lean = _lean.enabled() and buf.is_cuda and buf.dtype == torch.bfloat16
         for i, (col, row) in enumerate(zip(self.col_blocks, self.row_blocks)):
             if cache is None:
                 ctx = buf[:, :Rt, K:].transpose(1, 2)                       # (B, C, Rt, D)
                 col_step = max(1, self.infer_chunk_elems // max(B * Rt * D, 1))
-                summary = torch.cat([col.summarize(ctx[:, c:c + col_step]) for c in range(0, C, col_step)], dim=1)
+                if lean:
+                    summary = torch.cat([_lean.summarize_block(col.inducing_block, col.inducing_points,
+                                                               ctx[:, c:c + col_step])
+                                         for c in range(0, C, col_step)], dim=1)
+                else:
+                    summary = torch.cat([col.summarize(ctx[:, c:c + col_step]) for c in range(0, C, col_step)], dim=1)
             else:
                 summary = cache["summaries"][i]
             summaries.append(summary)
             for r in range(0, R, row_step):
                 chunk = buf[:, r:r + row_step]
+                if lean:
+                    _lean.read_block(col.output_block, chunk[:, :, K:], summary)
+                    _lean.row_block(row, chunk, K, i == last, key_len, key_mask, rope)
+                    continue
                 chunk[:, :, K:] = col.read(chunk[:, :, K:].transpose(1, 2), summary).transpose(1, 2)
                 if i < last:
                     chunk.copy_(row(chunk, chunk, key_len, key_mask, rope))

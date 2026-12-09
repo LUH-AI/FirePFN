@@ -13,6 +13,14 @@
     torchrun --nproc_per_node=8 -m firepfn.train --config stage2_cyc3 --out runs/stage2_cyc3 \\
         --init runs/stage2_cyc2/stage2_cyc2_epoch250.ckpt
 
+    # regressor: stage 1 from scratch (Kumo-Tabular large regressor encoder), 8 GPUs; stage 2 on the
+    # context buckets, 8 GPUs; stage 3 = stage 2's final model cut to its first 6 blocks, 4 GPUs
+    torchrun --nproc_per_node=8 -m firepfn.train --config reg_stage1 --out runs/reg_stage1
+    torchrun --nproc_per_node=8 -m firepfn.train --config reg_stage2 --out runs/reg_stage2 \\
+        --init runs/reg_stage1/reg_stage1_epoch5000.ckpt
+    torchrun --nproc_per_node=4 -m firepfn.train --config reg_stage3 --out runs/reg_stage3 \\
+        --init runs/reg_stage2/reg_stage2_epoch500.ckpt
+
 Override single config values with --set key=value (JSON values), e.g. --set epochs=10.
 """
 import argparse
@@ -46,8 +54,8 @@ def main(argv=None):
             cfg[key] = json.loads(value)
         except json.JSONDecodeError:
             cfg[key] = value
-    if args.config.startswith("stage2") and not (args.init or args.resume):
-        ap.error(f"{args.config} starts from the previous model (stage 1 or the previous stage-2 "
+    if args.config.startswith(("stage2", "reg_stage2", "reg_stage3")) and not (args.init or args.resume):
+        ap.error(f"{args.config} starts from the previous model (the previous stage or stage-2 "
                  "cycle): pass --init <checkpoint>")
     train(cfg, args.out, init_checkpoint=args.init, resume=args.resume, seed=args.seed,
           use_wandb=args.wandb, run_name=args.name or args.config)

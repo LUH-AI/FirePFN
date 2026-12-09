@@ -22,7 +22,12 @@ The TabPFN v1 code was released under plain Apache-2.0 (LICENSE added 2022-10-25
 the TabPFN **v2** code between January 2025 and September 2026. Since 2026-09-14 (upstream commit
 `bcb6e2a`) the whole TabPFN repository is Apache-2.0 again. No TabPFN v2+ code or weights are used.
 
-Every other file in `firepfn/` is original work under BSD-3-Clause.
+Every other file in `firepfn/` is original work under BSD-3-Clause. The design of the regression
+head (`firepfn/model/regression.py`: context-only target normalization, linear label embedding and
+task vector, retrieved target moments, 999-quantile head, pinball loss) and of the regressor's
+target-transform ensemble (`firepfn/regressor.py`) follows
+[LightPFN 1.5](https://github.com/GioOtto/LightPFN) (Apache-2.0). Both are our own implementations;
+no LightPFN code is included.
 
 ## Runtime dependencies (not included; installed via pip)
 
@@ -46,7 +51,8 @@ dataset names identify the benchmarks' public tasks.
 The parameters trained for FirePFN are licensed under the **BSD 3-Clause License**
 ([LICENSE](LICENSE)), like the code. The released checkpoints also contain the **frozen
 Kumo-Tabular large classifier encoder** (`nvidia/Kumo-Tabular`, `large/classifier.pt`, revision
-`v1.0.1`), stored under the `table_encoder.*` keys. Those parameters are licensed under the
+`v1.0.1`; the regression checkpoint: `large/regressor.pt`, same revision), stored under the
+`table_encoder.*` keys. Those parameters are licensed under the
 **OpenMDW License Agreement 1.1**
 ([LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt](LICENSES/OpenMDW-1.1-Kumo-Tabular-weights.txt)),
 which requires redistributions to keep that license text and NVIDIA's copyright notice. The model

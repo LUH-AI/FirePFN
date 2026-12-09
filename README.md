@@ -6,8 +6,9 @@ FirePFN is a tabular foundation model for in-context classification. A frozen, p
 Kumo-Tabular table encoder (NVIDIA) embeds every row. A 6-block backbone mixes the context rows:
 bidirectional Mamba-3 SSM, gated linear attention and Gated DeltaNet blocks. Query rows then read the context through a cross-attention
 with a length-aware temperature, and a decoder predicts up to 10 classes; more classes are handled
-by a balanced class tree with at most 10 classes per node. The model was trained only on synthetic tables from the TabICLv2
-`graph_scm` prior. Its cost is linear in the number of context rows, and it handles millions of
+by a balanced class tree with at most 10 classes per node. A separate regression model
+(`FirePFNRegressor`) predicts 999 quantiles of the target distribution for every query row. Both
+models were trained only on synthetic tables from the TabICLv2 `graph_scm` prior. Its cost is linear in the number of context rows, and it handles millions of
 rows on one GPU.
 
 ## Install
@@ -109,6 +110,33 @@ encoding would leak the label). `target_encode_min_levels=None` turns target enc
 `skip_id_like=False` the ID guard, `target_encode_binary_only=False` applies it to multiclass
 tasks too (one column per class). All other non-numeric columns are ordinal-encoded.
 
+### Regression
+
+```python
+from firepfn import FirePFNRegressor
+
+reg = FirePFNRegressor()    # downloads the released regression weights on first use
+reg.fit(X_train, y_train)
+y_pred = reg.predict(X_test)                          # mean of the predictive distribution
+y_med = reg.predict(X_test, output="median")
+q = reg.predict_quantiles(X_test, [0.05, 0.5, 0.95])  # (n_test, 3); no argument: all 999 levels
+```
+
+The regressor is its own checkpoint (`fire-pfn-regressor.ckpt` in the same Hugging Face repo;
+`model_path=...` or `FIREPFN_REGRESSOR_MODEL_PATH` for a local file). It shares the classifier's
+encoder architecture (with the Kumo-Tabular *regressor* encoder) and has a 6-block SSM backbone.
+Instead of the classification decoder, a quantile head predicts 999 quantiles of the target, which
+is standardized with the training rows' mean and standard deviation. The head reads the
+cross-attention output plus a local target mean and spread that an attention over the context
+rows retrieves. It accepts numeric arrays and DataFrames: non-numeric columns are ordinal-encoded,
+and missing values are allowed.
+
+Defaults: at most 100 features (a random subset of wider tables), at most 100,000 context rows (a
+random subset; `max_context_rows=None` uses every row, with the streaming mode below above
+262,144 rows), bf16, and two ensemble members. The first member fits y. The second fits log(y)
+when all targets are positive and right-skewed (sample skewness >= 2, `log_skew`), and -y
+otherwise. The members' quantile curves are averaged.
+
 ### Very large training sets
 
 With `max_context_rows=None`, FirePFN uses every training row as context. Above 262,144 context
@@ -160,6 +188,20 @@ torchrun --nproc_per_node=8 -m firepfn.train --config stage2_cyc3 --out runs/sta
 Training uses only synthetic tables from the TabICLv2 `graph_scm` prior. The released checkpoint
 is the final model of `stage2_cyc3` (epoch 250). See `firepfn/train/configs.py` for all
 hyperparameters.
+
+The regressor is trained on the same prior with continuous targets, in three stages behind the
+frozen Kumo-Tabular large *regressor* encoder. Stage 1 runs on exactly 1024 context rows with 12
+SSM blocks. Stage 2 uses the context buckets. Stage 3 keeps only the first 6 blocks of the stage-2
+model (`--init` with a deeper checkpoint keeps its first blocks) and trains for 250 more epochs.
+The released regression checkpoint is the final model of `reg_stage3`.
+
+```bash
+torchrun --nproc_per_node=8 -m firepfn.train --config reg_stage1 --out runs/reg_stage1
+torchrun --nproc_per_node=8 -m firepfn.train --config reg_stage2 --out runs/reg_stage2 \
+    --init runs/reg_stage1/reg_stage1_epoch5000.ckpt
+torchrun --nproc_per_node=4 -m firepfn.train --config reg_stage3 --out runs/reg_stage3 \
+    --init runs/reg_stage2/reg_stage2_epoch500.ckpt
+```
 
 ## Evaluation
 
