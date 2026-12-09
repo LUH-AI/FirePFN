@@ -15,6 +15,23 @@ FirePFN is trained in two stages, the second in three cosine lr cycles:
     (``--init``) with its own context-bucket seed. The released FirePFN checkpoint is the final
     model of ``stage2_cyc3`` (epoch 250).
 
+The FirePFN regressor (``regression_head="quantiles"``) is trained in three stages behind the
+frozen Kumo-Tabular large *regressor* encoder, on the same prior with continuous targets
+(``tabicl_regression``):
+
+``reg_stage1`` (research run hydrapfn7_138_kumo_large_reg_ssm12): from scratch, 12 SSM blocks,
+    2048-row tables with exactly 1024 context rows, up to 100 features; 5000-epoch cosine (the
+    research run was stopped at epoch 4911; stage 2 started from its epoch-4910 model), 8 GPUs.
+``reg_stage2`` (hydrapfn7_141_138_ctx_reg): continued from stage 1 on the context-bucket schedule
+    (as ``stage2``); 500-epoch cosine, peak lr 1e-4, 8 GPUs. (The research run used 4 GPUs with the
+    same global batch: ``--set 'ctx_bucket_schedule={"seed": 141, "tables": [256, 128, 64, 32, 16,
+    8, 4, 2], "splits": [2, 2, 2, 2, 2, 2, 2, 2]}' --set aggregate_k_gradients=16
+    --set batch_size=64``.)
+``reg_stage3`` (hydrapfn7_145_141_6blk): the final stage-2 model truncated to its first 6 SSM
+    blocks (``--init`` with a deeper checkpoint keeps the first blocks), then 250 epochs on the
+    bucket schedule, 20 warmup epochs. Run on 4 GPUs (global batch half of stage 2's). The released
+    regression checkpoint is its final model.
+
 Batch sizes are per GPU (each rank draws its own tables); "epoch" = num_steps optimizer steps.
 """
 import copy
@@ -110,4 +127,46 @@ STAGE2_CYC2.update({"lr": 5e-5, "ctx_bucket_schedule": {"seed": 133}})
 STAGE2_CYC3 = copy.deepcopy(STAGE2)
 STAGE2_CYC3.update({"lr": 5e-5, "ctx_bucket_schedule": {"seed": 135}})
 
-CONFIGS = {"stage1": STAGE1, "stage2": STAGE2, "stage2_cyc2": STAGE2_CYC2, "stage2_cyc3": STAGE2_CYC3}
+# ---------------------------------------------------------------------- regression
+REGRESSION = {
+    "regression_head": "quantiles",
+    "reg_head_hidden": 256,
+    "tabicl_regression": True,     # continuous prior targets (no class assignment)
+    "reg_loss_zmax": 100.0,        # tables with a query |z| above this are masked out of the loss
+}
+
+REG_STAGE1 = copy.deepcopy(STAGE1)
+REG_STAGE1.update({
+    **REGRESSION,
+    "layer_pattern": ["ssm"] * 12,
+    "kumo_pretrained": ("nvidia/Kumo-Tabular", "large/regressor.pt", "v1.0.1"),
+    "num_features": 100,
+    "tabicl_max_features": 100,
+    "epochs": 5000,
+    "schedule_epochs": 5000,
+    "warmup_epochs": 200,
+    # every table: exactly 1024 context rows + 1024 query rows
+    "tabicl_min_train_size": 1024,
+    "tabicl_max_train_size": 1025,
+})
+
+REG_STAGE2 = copy.deepcopy(STAGE2)
+REG_STAGE2.update({
+    **REGRESSION,
+    "layer_pattern": ["ssm"] * 12,
+    "epochs": 500,
+    "schedule_epochs": 500,
+    "ctx_bucket_schedule": {"seed": 141},
+})
+
+REG_STAGE3 = copy.deepcopy(REG_STAGE2)
+REG_STAGE3.update({
+    "layer_pattern": ["ssm"] * 6,
+    "epochs": 250,
+    "schedule_epochs": 250,
+    "warmup_epochs": 20,
+    "ctx_bucket_schedule": {"seed": 145},
+})
+
+CONFIGS = {"stage1": STAGE1, "stage2": STAGE2, "stage2_cyc2": STAGE2_CYC2, "stage2_cyc3": STAGE2_CYC3,
+           "reg_stage1": REG_STAGE1, "reg_stage2": REG_STAGE2, "reg_stage3": REG_STAGE3}

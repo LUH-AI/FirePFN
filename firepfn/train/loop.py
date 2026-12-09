@@ -4,8 +4,10 @@
 
 Every optimizer step accumulates ``aggregate_k_gradients`` micro-steps; each micro-step is one
 batch of synthetic tables from the prior (with the context-bucket schedule: one bucket). Loss per
-micro-step: cross-entropy (label smoothing) on the query rows, averaged over rows and then over
-tables, plus the linear-attention S-norm penalty, scaled by the micro-step's share of the step.
+micro-step: cross-entropy (label smoothing) on the query rows -- regression: the pinball loss of
+the 999 predicted quantiles of z, the targets standardized with each table's context rows --
+averaged over rows and then over tables, plus the linear-attention S-norm penalty, scaled by the
+micro-step's share of the step.
 Gradients are clipped per backbone mixer kind with an adaptive threshold; the learning rate follows
 a per-epoch warmup + cosine schedule.
 """
@@ -16,6 +18,7 @@ import json
 import math
 import os
 import random
+import re
 import time
 from contextlib import nullcontext
 
@@ -25,6 +28,7 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 from firepfn.model import FirePFN
+from firepfn.model.regression import normalize_targets, pinball_loss
 from firepfn.train.optim import (AdaptiveClipThreshold, clip_grad_norm_per_group, cosine_schedule_with_warmup,
                                  make_optimizer, s_norm_penalty)
 from firepfn.train.prior import build_prior_dataset, build_prior_loader, to_micro_batch
@@ -65,6 +69,32 @@ def _json_config(cfg: dict) -> dict:
     return json.loads(json.dumps(cfg, default=str))
 
 
+_BLOCK_KEY = re.compile(r"^backbone\.blocks\.(\d+)\.")
+
+
+def _init_model(cfg: dict, init_checkpoint: str) -> FirePFN:
+    """Model from `init_checkpoint`'s weights and config. A checkpoint with a deeper backbone whose
+    first blocks match cfg's layer_pattern is truncated to those blocks (reg_stage3)."""
+    from firepfn.loading import _read
+    init_cfg, state, _ = _read(init_checkpoint)
+    have, want = FirePFN.resolve_config(init_cfg), FirePFN.resolve_config(cfg)
+    if have["layer_pattern"] != want["layer_pattern"]:
+        n = len(want["layer_pattern"])
+        if have["layer_pattern"][:n] != want["layer_pattern"]:
+            raise ValueError(f"init checkpoint backbone {have['layer_pattern']} does not start with the "
+                             f"config's {want['layer_pattern']}")
+        state = {k: v for k, v in state.items() if not ((m := _BLOCK_KEY.match(k)) and int(m.group(1)) >= n)}
+        init_cfg = {**init_cfg, "layer_pattern": list(want["layer_pattern"])}
+        print(f"init: backbone truncated to its first {n} of {len(have['layer_pattern'])} blocks", flush=True)
+    other = sorted(k for k in want if k != "layer_pattern" and want[k] != have[k])
+    if other:
+        print(f"warning: the model is built from the init checkpoint's config, which differs from the "
+              f"training config in {other}", flush=True)
+    model = FirePFN.from_config(init_cfg)
+    model.load_state_dict(state, strict=True)
+    return model
+
+
 def save_checkpoint(path, model, optimizer, scheduler, clip, epoch, cfg):
     tmp = path + ".tmp"
     torch.save({"format": CHECKPOINT_FORMAT, "model_state_dict": model.state_dict(),
@@ -95,10 +125,7 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
         model.load_state_dict(resume_ckpt["model_state_dict"], strict=True)
         start_epoch = int(resume_ckpt["epoch"])
     elif init_checkpoint:
-        from firepfn.loading import _read
-        init_cfg, state, _ = _read(init_checkpoint)
-        model = FirePFN.from_config(init_cfg)
-        model.load_state_dict(state, strict=True)
+        model = _init_model(cfg, init_checkpoint)
     else:
         model = FirePFN.from_config(cfg)
         if cfg.get("kumo_pretrained"):
@@ -141,6 +168,11 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
     else:
         batches = iter(build_prior_loader(cfg))
     n_out = cfg["max_num_classes"]
+    regression = model.regression
+    if regression != bool(cfg.get("tabicl_regression", False)):
+        raise ValueError("a regression model needs tabicl_regression=True (continuous prior targets), "
+                         "a classification model tabicl_regression=False")
+    reg_zmax = float(cfg.get("reg_loss_zmax", 1e3))
 
     wandb_run = None
     if use_wandb and rank == 0:
@@ -153,6 +185,7 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
         t0 = time.time()
         net.train()
         loss_sum, loss_n, gn_sum, gn_max, skipped = 0.0, 0, 0.0, 0.0, 0
+        reg_tables, reg_masked = 0, 0
         for _ in range(steps_per_epoch):
             plan = schedule.plan(step) if schedule is not None else None
             for j in range(k):
@@ -163,12 +196,27 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
                     raise RuntimeError(f"prior stream out of step with the schedule ({n_ctx} != {plan[j].ctx})")
                 x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)
                 scale = plan[j].weight / schedule.n_buckets if plan is not None else 1.0 / k
+                bad = None
+                if regression:
+                    # z = (y - mean_ctx) / std_ctx per table; the model sees z as its labels, the
+                    # query rows' z are the loss targets. Tables with a non-finite target, or with
+                    # a query |z| > reg_loss_zmax (near-constant context targets), stay in the batch
+                    # but are masked out of the loss.
+                    bad = ~torch.isfinite(y).all(dim=0)
+                    y, _, _ = normalize_targets(torch.nan_to_num(y, nan=0.0, posinf=0.0, neginf=0.0), n_ctx)
+                    bad |= y[n_ctx:].abs().amax(dim=0) > reg_zmax
+                    reg_tables += bad.numel()
+                    reg_masked += int(bad.sum())
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=cfg["bf16"]):
-                    logits = net(x, y, n_ctx)                                   # (Q, B, n_out)
-                    target = y[n_ctx:].long()
-                    losses = F.cross_entropy(logits.reshape(-1, n_out), target.flatten(), reduction="none",
-                                             label_smoothing=cfg["loss_label_smoothing"]).view(target.shape)
-                    per_table = losses.mean(0)
+                    out = net(x, y, n_ctx)                          # (Q, B, n_out) / (Q, B, 999)
+                    if regression:
+                        losses = pinball_loss(out, y[n_ctx:])                  # (Q, B)
+                        per_table = losses.mean(0).masked_fill(bad, float("nan"))
+                    else:
+                        target = y[n_ctx:].long()
+                        losses = F.cross_entropy(out.reshape(-1, n_out), target.flatten(), reduction="none",
+                                                 label_smoothing=cfg["loss_label_smoothing"]).view(target.shape)
+                        per_table = losses.mean(0)
                     ok = ~torch.isnan(per_table)
                     loss = torch.where(ok, per_table, 0.0).sum() / ok.sum()
                     if cfg["s_norm_penalty_coef"] > 0:
@@ -184,7 +232,8 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
                 with (net.no_sync() if is_dist and not sync else nullcontext()):
                     (loss if finite else torch.nan_to_num(loss) * 0.0).backward()
                 if finite:
-                    loss_sum += float(losses.mean())
+                    # regression: masked tables excluded (one such table would dominate the mean)
+                    loss_sum += float(per_table[ok].detach().mean()) if regression else float(losses.detach().mean())
                     loss_n += 1
             # ---- optimizer step
             norms = clip_grad_norm_per_group(model, clip.value())
@@ -206,6 +255,8 @@ def train(cfg: dict, out_dir: str, init_checkpoint: str | None = None, resume: s
             msg = {"epoch": epoch, "loss": loss_sum / max(loss_n, 1), "lr": lr,
                    "grad_norm": gn_sum / max(done, 1), "grad_norm_max": gn_max,
                    "skipped_steps": skipped, "time_s": time.time() - t0}
+            if regression:
+                msg["masked_table_share"] = reg_masked / max(reg_tables, 1)   # rank 0's tables
             print(" | ".join(f"{k_}: {v:.4g}" if isinstance(v, float) else f"{k_}: {v}" for k_, v in msg.items()),
                   flush=True)
             if wandb_run is not None:

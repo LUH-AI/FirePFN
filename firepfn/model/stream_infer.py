@@ -494,25 +494,33 @@ def use_streamed_cross_attn(n_ctx: int) -> bool:
 
 
 @torch.no_grad()
-def cross_attn_streamed(q, context, norm_kv, k_proj, v_proj, key_rows=65536, max_score_elems=2**28):
+def cross_attn_streamed(q, context, norm_kv, k_proj, v_proj, key_rows=65536, max_score_elems=2**28,
+                        values=None):
     """softmax(q K^T / sqrt(d)) V with K, V = k_proj/v_proj(norm_kv(context)) built one key chunk
     at a time (exact; online softmax in fp32). The unchunked path materializes norm_kv(context)
     (fp32) plus full K and V -- ~8 KB per context row at width 1024 -- on every cross-attention
     call. q: (B, H, Nq, d) already scaled (length temperature); context: (B, Nc, D).
-    Returns (B, H, Nq, d) in q's dtype."""
+    values: optional callable (start, end) -> (B, H, end - start, dv) giving the values of those
+    context rows instead of v_proj (the regression head's moment retrieval).
+    Returns (B, H, Nq, dv) in q's dtype (dv = d with v_proj)."""
     B, H, Nq, d = q.shape
     Nc = context.shape[1]
     qf = q.float() * (d ** -0.5)
     m = torch.full((B, H, Nq), float("-inf"), device=q.device)
     l = torch.zeros((B, H, Nq), device=q.device)
-    acc = torch.zeros((B, H, Nq, d), device=q.device)
+    acc = None
     cq = max(1, max_score_elems // max(B * H * key_rows, 1))
     for ks in range(0, Nc, key_rows):
         kv = norm_kv(context[:, ks:ks + key_rows])
         n = kv.shape[1]
         k = k_proj(kv).view(B, n, H, d).transpose(1, 2).float()
-        v = v_proj(kv).view(B, n, H, d).transpose(1, 2).float()
+        if values is None:
+            v = v_proj(kv).view(B, n, H, d).transpose(1, 2).float()
+        else:
+            v = values(ks, ks + n).float()
         del kv
+        if acc is None:
+            acc = torch.zeros((B, H, Nq, v.shape[-1]), device=q.device)
         for qs in range(0, Nq, cq):
             qe = min(Nq, qs + cq)
             s = torch.matmul(qf[:, :, qs:qe], k.transpose(-2, -1))                 # (B, H, cq, n)

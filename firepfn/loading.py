@@ -29,6 +29,9 @@ RELEASE_FORMAT = "firepfn-v1"
 HF_REPO_ID = "LUHAI/FirePFN"
 HF_FILENAME = "fire-pfn.ckpt"
 HF_REVISION = "30bb0e95b0b1eb19ba7b746b0951c6f0933be7b6"  # Hub commit of the release upload
+# Released regression weights (FirePFNRegressor), same Hub repo.
+HF_REGRESSOR_FILENAME = "fire-pfn-regressor.ckpt"
+HF_REGRESSOR_REVISION = None  # TODO: pin to the Hub commit of the regressor upload
 
 
 def default_model_path() -> str:
@@ -41,6 +44,16 @@ def default_model_path() -> str:
     return hf_hub_download(repo_id=HF_REPO_ID, filename=HF_FILENAME, revision=HF_REVISION)
 
 
+def default_regressor_path() -> str:
+    """Local path of the released regression checkpoint (Hugging Face Hub, cached);
+    ``FIREPFN_REGRESSOR_MODEL_PATH`` overrides it with a local file."""
+    local = os.environ.get("FIREPFN_REGRESSOR_MODEL_PATH")
+    if local:
+        return local
+    from huggingface_hub import hf_hub_download
+    return hf_hub_download(repo_id=HF_REPO_ID, filename=HF_REGRESSOR_FILENAME, revision=HF_REGRESSOR_REVISION)
+
+
 def _read(path: str) -> tuple[dict, dict, dict]:
     """-> (config, state_dict, meta) of a release or training checkpoint."""
     try:
@@ -51,7 +64,11 @@ def _read(path: str) -> tuple[dict, dict, dict]:
         return dict(ckpt["config"]), ckpt["state_dict"], dict(ckpt.get("meta", {}))
     state = {k.replace("module.", "", 1) if k.startswith("module.") else k: v
              for k, v in ckpt["model_state_dict"].items() if not k.startswith("criterion.")}
-    return dict(ckpt["config"]), state, {}
+    config = dict(ckpt["config"])
+    if config.get("regression_head") == "quantiles":
+        # research regression runs keep the (frozen, unused) classification modules
+        state = {k: v for k, v in state.items() if not k.startswith(FirePFN.CLASSIFICATION_ONLY_PREFIXES)}
+    return config, state, {}
 
 
 @contextlib.contextmanager
