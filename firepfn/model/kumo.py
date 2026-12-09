@@ -54,7 +54,6 @@ Efficiency (training is gradient-enabled; everything else takes the no-grad path
 from __future__ import annotations
 
 import math
-import os
 from typing import Optional, Union
 
 import torch
