@@ -90,13 +90,24 @@ class _Mamba3Function(torch.autograd.Function):
 
         assert all_states_present or all_states_absent, "Input states must be provided together or all be None."
         
-        Angles_Cumsum, Final_Angle_State = angle_dt_fwd(
-            Angles, DT, 
-            init_state=Input_Angle_State, 
-            chunk_size=chunk_size, 
-            return_output_state=True,
-            cu_seqlens=cu_seqlens,
-        )
+        # FirePFN: Angles=None means "no rotation" (rope_fraction=0, forward only): skip the
+        # angle cumsum and pass a placeholder (bf16, like Angles_Cumsum: same autotune key).
+        has_rope = Angles is not None
+        if has_rope:
+            Angles_Cumsum, Final_Angle_State = angle_dt_fwd(
+                Angles, DT,
+                init_state=Input_Angle_State,
+                chunk_size=chunk_size,
+                return_output_state=True,
+                cu_seqlens=cu_seqlens,
+            )
+        else:
+            if needs_backward:
+                raise ValueError("mamba3_siso_combined: Angles=None is forward-only; pass zero angles to train")
+            Angles_Cumsum = torch.zeros((1, 1, 1, 1), device=Q.device, dtype=torch.bfloat16)
+            num_seq = (cu_seqlens.numel() - 1) if has_varlen else Q.shape[0]
+            Final_Angle_State = (torch.zeros((num_seq, V.shape[2], 2), device=Q.device, dtype=torch.bfloat16)
+                                 if return_final_states else None)
 
         Input_States = (
             (Input_SSM_State, Input_K_State, Input_V_State)
@@ -110,6 +121,7 @@ class _Mamba3Function(torch.autograd.Function):
             store_states_adt_outv=needs_backward,
             return_final_states=return_final_states,
             cu_seqlens=cu_seqlens,
+            has_rope=has_rope,
         )
 
         Final_SSM_State = Final_States[0] if Final_States is not None else None
@@ -397,7 +409,7 @@ def mamba3_siso_combined(
     K = K.to(torch.bfloat16)
     V = V.to(torch.bfloat16)
     Trap = Trap.to(torch.bfloat16)
-    Angles = Angles.to(torch.bfloat16)
+    Angles = Angles.to(torch.bfloat16) if Angles is not None else None
     if Z is not None:
         Z = Z.to(torch.bfloat16)
 
