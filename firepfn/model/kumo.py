@@ -52,6 +52,7 @@ Efficiency (training is gradient-enabled; everything else takes the no-grad path
 from __future__ import annotations
 
 import math
+import os
 from typing import Optional, Union
 
 import torch
@@ -65,6 +66,8 @@ _MAX_SDPA_BATCH = 65_535
 from firepfn.model.triton_rmsnorm import rms_norm as _rms_norm  # noqa: E402  (F.rms_norm; fused when no grad)
 from firepfn.model.triton_rope import apply_rope as _fused_rope  # noqa: E402  (None if not applicable)
 from firepfn.model.triton_rope import gated_log_scale as _fused_gate, gate_enabled as _gate_on  # noqa: E402
+from firepfn.model.triton_kumo_block import block_tail as _fused_block_tail  # noqa: E402  (None if not applicable)
+from firepfn.model import kumo_lean as _lean  # noqa: E402  (low-traffic no-grad blocks; FIREPFN_LEAN_KUMO=0 disables)
 
 
 def _gate_fusable(q: Tensor) -> bool:
@@ -213,6 +216,7 @@ class KumoBlock(nn.Module):
         key_len: Union[int, Tensor, None] = None,         # for query_scaling
         key_mask: Optional[Tensor] = None,                # (..., 1, 1, Lk) bool
         rope: Optional[tuple] = None,                     # (cos, sin)
+        out: Optional[Tensor] = None,                     # optional destination (may alias query)
     ) -> Tensor:
         D = self.dim
         w_q, w_kv = self.qkv.weight.split([D, 2 * D])
@@ -226,8 +230,16 @@ class KumoBlock(nn.Module):
             q = self.query_scaling(q, key_len)
         # Autocast runs RMSNorm in fp32 while v comes out of the Linear in bf16/fp16.
         attn = _sdpa(q.to(v.dtype), k.to(v.dtype), v, key_mask)
+        # No grad on CUDA: out projection + residual + MLP + residual in one Triton pass.
+        y = _fused_block_tail(self, attn, query, out)
+        if y is not None:
+            return y
         x = query + self.out(attn.transpose(-3, -2).flatten(-2))
-        return x + self.mlp(x)
+        y = x + self.mlp(x)
+        if out is not None:
+            out.copy_(y)
+            return out
+        return y
 
 
 class KumoInducedBlock(nn.Module):
@@ -245,9 +257,9 @@ class KumoInducedBlock(nn.Module):
         """(..., N_ctx, D) -> (..., M, D)."""
         return self.inducing_block(self.inducing_points.to(ctx.dtype), ctx, key_len=ctx.shape[-2])
 
-    def read(self, x: Tensor, summary: Tensor) -> Tensor:
-        """(..., R, D), (..., M, D) -> (..., R, D)."""
-        return self.output_block(x, summary)
+    def read(self, x: Tensor, summary: Tensor, out: Optional[Tensor] = None) -> Tensor:
+        """(..., R, D), (..., M, D) -> (..., R, D) (written to `out` if given; may alias x)."""
+        return self.output_block(x, summary, out=out)
 
 
 # ---------------------------------------------------------------------- #
@@ -546,22 +558,40 @@ class KumoTableEncoder(nn.Module):
 
         summaries = []
         row_step = max(1, self.infer_chunk_elems // max(B * (K + C) * D, 1))
-        last = len(self.col_blocks) - 1
-        for i, (col, row) in enumerate(zip(self.col_blocks, self.row_blocks)):
+        # Experimental early exit (FIREPFN_KUMO_EXIT_AFTER=k): run blocks 0..k-1 only, block k-1
+        # updating just the readout tokens as the last block does. The backbone was trained on the
+        # full encoder, so this is an accuracy/speed probe, not a supported mode.
+        n_blocks = len(self.col_blocks)
+        exit_after = int(os.environ.get("FIREPFN_KUMO_EXIT_AFTER", 0) or 0)
+        if 0 < exit_after < n_blocks:
+            n_blocks = exit_after
+        last = n_blocks - 1
+        for i, (col, row) in enumerate(zip(self.col_blocks[:n_blocks], self.row_blocks[:n_blocks])):
             if cache is None:
                 ctx = buf[:, :Rt, K:].transpose(1, 2)                       # (B, C, Rt, D)
                 col_step = max(1, self.infer_chunk_elems // max(B * Rt * D, 1))
-                summary = torch.cat([col.summarize(ctx[:, c:c + col_step]) for c in range(0, C, col_step)], dim=1)
+                if _lean.enabled() and buf.is_cuda and buf.dtype == torch.bfloat16:
+                    summary = torch.cat([_lean.summarize_block(col.inducing_block, col.inducing_points,
+                                                               ctx[:, c:c + col_step])
+                                         for c in range(0, C, col_step)], dim=1)
+                else:
+                    summary = torch.cat([col.summarize(ctx[:, c:c + col_step]) for c in range(0, C, col_step)], dim=1)
             else:
                 summary = cache["summaries"][i]
             summaries.append(summary)
+            lean = _lean.enabled() and buf.is_cuda and buf.dtype == torch.bfloat16
             for r in range(0, R, row_step):
                 chunk = buf[:, r:r + row_step]
-                chunk[:, :, K:] = col.read(chunk[:, :, K:].transpose(1, 2), summary).transpose(1, 2)
+                if lean:
+                    _lean.read_block(col.output_block, chunk[:, :, K:], summary)
+                    _lean.row_block(row, chunk, K, i == last, key_len, key_mask, rope)
+                    continue
+                cells_t = chunk[:, :, K:].transpose(1, 2)                   # (B, C, r, D) view of buf
+                col.read(cells_t, summary, out=cells_t)
                 if i < last:
-                    chunk.copy_(row(chunk, chunk, key_len, key_mask, rope))
+                    row(chunk, chunk, key_len, key_mask, rope, out=chunk)
                 else:
-                    chunk[:, :, :K] = row(chunk[:, :, :K], chunk, key_len, key_mask, rope)
+                    row(chunk[:, :, :K], chunk, key_len, key_mask, rope, out=chunk[:, :, :K])
         rows = self.out_norm(buf[:, :, :K]).flatten(-2)
         return rows, {"impute_mean": impute_mean, "summaries": summaries}
 

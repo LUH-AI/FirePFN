@@ -81,6 +81,7 @@ def mamba3_siso_fwd_kernel(
     HAS_D: tl.constexpr,
     HAS_Z: tl.constexpr,
     IS_VARLEN: tl.constexpr,
+    HAS_ROPE: tl.constexpr = True,
 ):
     """
     Mamba-3 forward kernel.
@@ -269,10 +270,11 @@ def mamba3_siso_fwd_kernel(
         k_pre_block = k_desc.load([chunk_start, 0])
         
         # Load rotary angles
-        angle_block = tl.load(
-            angle_ptr + offs_seqlen[:, None] * stride_angles_seqlen + offs_hdr[None, :] * stride_angles_qkdim,
-            mask=(offs_seqlen[:, None] < seqlen) & (offs_hdr[None, :] < headdim_angles), other=0.0
-        )
+        if HAS_ROPE:
+            angle_block = tl.load(
+                angle_ptr + offs_seqlen[:, None] * stride_angles_seqlen + offs_hdr[None, :] * stride_angles_qkdim,
+                mask=(offs_seqlen[:, None] < seqlen) & (offs_hdr[None, :] < headdim_angles), other=0.0
+            )
         
         # Compute shifted gamma and scale
         dt = tl.load(dt_ptr + offs_seqlen * stride_dt_seqlen, mask=offs_seqlen < seqlen, other=0.0).to(tl.float32)
@@ -310,14 +312,17 @@ def mamba3_siso_fwd_kernel(
         tl.store(qk_store_ptr + offs_seqlen * stride_qk_store_seqlen, store_qk_dot, mask=offs_seqlen < seqlen)
         
         # Compute rotary embedding cos/sin
-        cos_block = cos_approx(angle_block.to(tl.float32))
-        sin_block = sin_approx(angle_block.to(tl.float32))
+        # FirePFN: HAS_ROPE=False (rope_fraction=0, all angles 0) skips the rotation, an exact
+        # identity there (cos.approx(0) = 1, sin.approx(0) = 0).
+        if HAS_ROPE:
+            cos_block = cos_approx(angle_block.to(tl.float32))
+            sin_block = sin_approx(angle_block.to(tl.float32))
 
-        # Apply rotary embeddings to K and scale
-        k0, k1 = tl.split(tl.reshape(k_pre_block, [CHUNK_SIZE, HEADDIM_QK // 2, 2]))
-        ko0 = k0 * cos_block - k1 * sin_block
-        ko1 = k0 * sin_block + k1 * cos_block
-        k_pre_block = tl.reshape(tl.join(ko0, ko1), [CHUNK_SIZE, HEADDIM_QK]).to(k_pre_block.dtype)
+            # Apply rotary embeddings to K and scale
+            k0, k1 = tl.split(tl.reshape(k_pre_block, [CHUNK_SIZE, HEADDIM_QK // 2, 2]))
+            ko0 = k0 * cos_block - k1 * sin_block
+            ko1 = k0 * sin_block + k1 * cos_block
+            k_pre_block = tl.reshape(tl.join(ko0, ko1), [CHUNK_SIZE, HEADDIM_QK]).to(k_pre_block.dtype)
 
         if chunk_idx == num_chunks - 1 and RETURN_FINAL_STATES:
             tl.store(final_k_state_ptr + tl.arange(0, CHUNK_SIZE)[:, None] * stride_final_k_state_chunk 
@@ -329,10 +334,11 @@ def mamba3_siso_fwd_kernel(
         k_store_desc.store([chunk_start, 0], k_pre_block)
 
         # Apply rotary embeddings to Q
-        q0, q1 = tl.split(tl.reshape(q_pre_block, [CHUNK_SIZE, HEADDIM_QK // 2, 2]))
-        qo0 = q0 * cos_block - q1 * sin_block
-        qo1 = q0 * sin_block + q1 * cos_block
-        q_pre_block = tl.reshape(tl.join(qo0, qo1), [CHUNK_SIZE, HEADDIM_QK]).to(q_pre_block.dtype)
+        if HAS_ROPE:
+            q0, q1 = tl.split(tl.reshape(q_pre_block, [CHUNK_SIZE, HEADDIM_QK // 2, 2]))
+            qo0 = q0 * cos_block - q1 * sin_block
+            qo1 = q0 * sin_block + q1 * cos_block
+            q_pre_block = tl.reshape(tl.join(qo0, qo1), [CHUNK_SIZE, HEADDIM_QK]).to(q_pre_block.dtype)
         q_store_desc.store([chunk_start, 0], q_pre_block)
 
     # Phase 2: Main computation and output generation.
@@ -458,6 +464,7 @@ def mamba3_siso_fwd(
     store_states_adt_outv: bool = False,
     return_final_states: bool = False,
     cu_seqlens: Optional[torch.Tensor] = None,
+    has_rope: bool = True,
 ):
     """
     Mamba-3 forward pass wrapper.
@@ -537,9 +544,12 @@ def mamba3_siso_fwd(
     assert Q_bias.shape == (nheads, headdim_qk)
     assert K_bias.shape == (nheads, headdim_qk)
     
-    headdim_angles = Angles.shape[-1]
-    assert headdim_angles <= headdim_qk // 2 and headdim_angles % 2 == 0
-    assert Angles.shape == (batch, seqlen, nheads, headdim_angles)
+    if has_rope:
+        headdim_angles = Angles.shape[-1]
+        assert headdim_angles <= headdim_qk // 2 and headdim_angles % 2 == 0
+        assert Angles.shape == (batch, seqlen, nheads, headdim_angles)
+    else:  # Angles is a placeholder the kernel never reads (kept for the autotune key's dtypes)
+        headdim_angles = 0
     
     if D is not None:
         assert D.shape == (nheads,)
@@ -689,6 +699,7 @@ def mamba3_siso_fwd(
         HAS_D=D is not None,
         HAS_Z=Z is not None,
         IS_VARLEN=is_varlen,
+        HAS_ROPE=has_rope,
     )
 
     Final_States = None

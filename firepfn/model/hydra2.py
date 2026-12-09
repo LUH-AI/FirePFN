@@ -22,6 +22,7 @@
 # dimension and processed in a single kernel call, then summed.
 
 import math
+import os
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -62,6 +63,10 @@ _int32_safe.patch()
 
 # Mamba-3 SISO scan kernel (vendored from mamba-ssm 2.3.2.post1).
 from firepfn._vendor.mamba_ssm.ops.triton.mamba3.mamba3_siso_combined import mamba3_siso_combined
+
+# rope_fraction=0 at inference: skip Mamba-3's angle cumsum and Q/K rotation, which are an exact
+# identity for zero angles (FIREPFN_SKIP_ZERO_ROPE=0 restores the zero-angle path).
+SKIP_ZERO_ROPE = os.environ.get("FIREPFN_SKIP_ZERO_ROPE", "1") != "0"
 
 
 class Hydra2(nn.Module):
@@ -367,7 +372,9 @@ class Hydra2(nn.Module):
         # mamba3_siso_combined requires at least 1 rope dimension (BLOCK_D > 0).
         # When rope_fraction=0.0, pass dummy zero angles — zero rotation rate is
         # an identity transform, so the SSM behaves as if no RoPE is applied.
-        if self.num_rope_angles == 0:
+        if self.num_rope_angles == 0 and SKIP_ZERO_ROPE and not torch.is_grad_enabled():
+            Angles = None  # forward-only: the kernel skips the (identity) rotation
+        elif self.num_rope_angles == 0:
             Angles = torch.zeros(
                 angles.shape[0], angles.shape[1], self.nheads, 2,
                 device=angles.device, dtype=torch.float32,
@@ -472,7 +479,9 @@ class Hydra2(nn.Module):
         V = rearrange(x, "b l (h p) -> b l h p", p=self.headdim)
         Q = rearrange(C, "b l (g n) -> b l g n", g=self.ngroups)
         K = rearrange(B, "b l (g n) -> b l g n", g=self.ngroups)
-        if self.num_rope_angles == 0:
+        if self.num_rope_angles == 0 and SKIP_ZERO_ROPE and not torch.is_grad_enabled():
+            Angles = None  # forward-only: the kernel skips the (identity) rotation
+        elif self.num_rope_angles == 0:
             Angles = torch.zeros(angles.shape[0], angles.shape[1], self.nheads, 2,
                                  device=angles.device, dtype=torch.float32)
         else:
