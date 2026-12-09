@@ -32,11 +32,49 @@ The Mamba-3 and Gated DeltaNet Triton kernels are vendored from
 [flash-linear-attention](https://github.com/fla-org/flash-linear-attention)
 (`firepfn/_vendor`), so there is no CUDA extension to build.
 
-**Kernel launch configurations.** FirePFN ships the Triton launch configuration of every kernel
+**Kernel launch configurations.**  FirePFN ships the Triton launch configuration of every kernel
 per GPU architecture (`firepfn/model/kernel_configs/`), so a fresh process does not spend seconds
-autotuning before the first prediction. On a GPU without a table, the kernels autotune at first
+autotuning before the first prediction. Tables are included for sm_80 (A100), sm_89 (L40S),
+sm_90 (H100/H200), sm_103 (B300) and sm_121 (GB10). On a GPU without a table, the kernels autotune at first
 use as usual; `python -m firepfn.model.kernel_autotune tune` creates the table for it.
 
+*Other GPUs.* On a GPU without a shipped table, FirePFN warns once, and the first fit of a process
+autotunes every kernel key a fit can reach before it touches the data
+(`firepfn/model/kernel_sweep.py`). The keys depend only on the precision and on shape buckets
+that are bounded independently of the data (9 keys with the defaults), so nothing autotunes in
+later fits, whatever their size. The result is kept in a table of the machine
+(`~/.cache/firepfn/kernel_configs/`; `FIREPFN_KERNEL_CACHE=<dir>` moves it, `=off` disables it),
+so later processes only read it. On a GB10 the sweep takes ~5 s (~70 s with an empty Triton
+compile cache), once per machine. `FIREPFN_KERNEL_SWEEP=0` turns it off (kernels then autotune
+at first use, shape by shape); `=1` also runs it on GPUs with a shipped table, e.g. to fill keys
+of another precision.
+
+*Warm-up.* `FirePFNClassifier(...).warmup()` (or `firepfn.warmup(**params)`) loads the weights
+and runs that sweep if needed, before any data arrives. Benchmarks with an untimed warm-up phase
+can call it there; a warm-up fit on dummy data (as TabArena does) has the same effect.
+
+*Adding a GPU architecture.* On a GPU of that architecture:
+
+```bash
+python -m firepfn.model.kernel_autotune tune    # sweep of context sizes -> kernel_configs/sm_XY.json
+python -m firepfn.model.kernel_autotune check   # lists the keys a fresh process would still autotune
+```
+
+and contribute the new `firepfn/model/kernel_configs/sm_XY.json` (a pull request is welcome); the
+machine's table (see above) has the same format and can be shipped as well.
+`FIREPFN_AUTOTUNE=strict` makes any key missing from the shipped table an error (for CI),
+`FIREPFN_AUTOTUNE=runtime` ignores all tables.
+
+The Mamba-3 and Gated DeltaNet Triton kernels are vendored from
+[mamba-ssm](https://github.com/state-spaces/mamba) and
+[flash-linear-attention](https://github.com/fla-org/flash-linear-attention)
+(`firepfn/_vendor`), so there is no CUDA extension to build.
+
+**Kernel launch configurations.**
+
+Building mamba-ssm from source takes a while. A prebuilt wheel from the
+[mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
+and CUDA versions is faster: `pip install <wheel-url>` before step 4.
 
 **Model weights.** The checkpoint is hosted at
 [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` downloads

@@ -54,6 +54,7 @@ Efficiency (training is gradient-enabled; everything else takes the no-grad path
 from __future__ import annotations
 
 import math
+import os
 from typing import Optional, Union
 
 import torch
@@ -216,6 +217,7 @@ class KumoBlock(nn.Module):
         key_len: Union[int, Tensor, None] = None,         # for query_scaling
         key_mask: Optional[Tensor] = None,                # (..., 1, 1, Lk) bool
         rope: Optional[tuple] = None,                     # (cos, sin)
+        out: Optional[Tensor] = None,                     # optional destination (may alias query)
     ) -> Tensor:
         D = self.dim
         w_q, w_kv = self.qkv.weight.split([D, 2 * D])
@@ -229,8 +231,16 @@ class KumoBlock(nn.Module):
             q = self.query_scaling(q, key_len)
         # Autocast runs RMSNorm in fp32 while v comes out of the Linear in bf16/fp16.
         attn = _sdpa(q.to(v.dtype), k.to(v.dtype), v, key_mask)
+        # No grad on CUDA: out projection + residual + MLP + residual in one Triton pass.
+        y = _fused_block_tail(self, attn, query, out)
+        if y is not None:
+            return y
         x = query + self.out(attn.transpose(-3, -2).flatten(-2))
-        return x + self.mlp(x)
+        y = x + self.mlp(x)
+        if out is not None:
+            out.copy_(y)
+            return out
+        return y
 
 
 class KumoInducedBlock(nn.Module):
@@ -248,9 +258,9 @@ class KumoInducedBlock(nn.Module):
         """(..., N_ctx, D) -> (..., M, D)."""
         return self.inducing_block(self.inducing_points.to(ctx.dtype), ctx, key_len=ctx.shape[-2])
 
-    def read(self, x: Tensor, summary: Tensor) -> Tensor:
-        """(..., R, D), (..., M, D) -> (..., R, D)."""
-        return self.output_block(x, summary)
+    def read(self, x: Tensor, summary: Tensor, out: Optional[Tensor] = None) -> Tensor:
+        """(..., R, D), (..., M, D) -> (..., R, D) (written to `out` if given; may alias x)."""
+        return self.output_block(x, summary, out=out)
 
 
 # ---------------------------------------------------------------------- #
@@ -574,6 +584,7 @@ class KumoTableEncoder(nn.Module):
             else:
                 summary = cache["summaries"][i]
             summaries.append(summary)
+            lean = _lean.enabled() and buf.is_cuda and buf.dtype == torch.bfloat16
             for r in range(0, R, row_step):
                 chunk = buf[:, r:r + row_step]
                 if lean:
@@ -582,9 +593,9 @@ class KumoTableEncoder(nn.Module):
                     continue
                 chunk[:, :, K:] = col.read(chunk[:, :, K:].transpose(1, 2), summary).transpose(1, 2)
                 if i < last:
-                    chunk.copy_(row(chunk, chunk, key_len, key_mask, rope))
+                    row(chunk, chunk, key_len, key_mask, rope, out=chunk)
                 else:
-                    chunk[:, :, :K] = row(chunk[:, :, :K], chunk, key_len, key_mask, rope)
+                    row(chunk[:, :, :K], chunk, key_len, key_mask, rope, out=chunk[:, :, :K])
         rows = self.out_norm(buf[:, :, :K]).flatten(-2)
         return rows, {"impute_mean": impute_mean, "summaries": summaries}
 
