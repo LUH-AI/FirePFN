@@ -364,6 +364,8 @@ class FirePFN(nn.Module):
                  "norm": norm_stats, "context_hidden": self.context_proj(self.backbone(context))}
         if self.regression:
             cache["z_ctx"] = y.permute(1, 0).float()                       # (B, N)
+        del context
+        self._attach_kv_cache(cache)
         return cache
 
     @torch.no_grad()
@@ -391,7 +393,7 @@ class FirePFN(nn.Module):
         # memory (stream_infer.HostBuffer) when it does not fit on the GPU next to the working sets.
         buf = stream_infer.context_buffer((B, N, self.context_proj.in_features), x_bf.device)
 
-        def write(s, e, rows):
+        def write(s, e, rows, buf=buf):                                    # bound here: `del buf` below
             r = rows.float()
             if self.regression:
                 r += self.reg.label(y[:, s:e]) + self.reg.task.to(r.dtype)
@@ -422,7 +424,42 @@ class FirePFN(nn.Module):
                  "context_hidden": buf}
         if self.regression:
             cache["z_ctx"] = y.float()                                     # (B, N)
+        del write, buf                  # the cache dict holds the only reference to the buffer now
+        self._attach_kv_cache(cache)
         return cache
+
+    @torch.no_grad()
+    def _attach_kv_cache(self, cache: dict) -> None:
+        """Replace cache["context_hidden"] by its cross-attention keys/values (and, for
+        regression, the retrieval keys), projected once here instead of for every query chunk in
+        predict. Prediction reads the context only through these projections. An fp32 streamed
+        context buffer is converted in place (no extra memory for K/V). The classifier caches only
+        then; the regressor (two attentions per query chunk, fp32 retrieval) also on short contexts
+        and needs 2 KB / row more for its retrieval keys, built only if that fits next to a
+        working-set margin (stream_infer.kv_cache_fits). Off with FIREPFN_XATTN_KV_CACHE=0; a
+        host-offloaded context keeps the per-chunk path."""
+        ctx = cache.get("context_hidden")
+        if not stream_infer.xattn_kv_cache_enabled() or not isinstance(ctx, torch.Tensor) or not ctx.is_cuda:
+            return
+        B, N, D = ctx.shape
+        inplace = ctx.dtype == torch.float32 and ctx.is_contiguous()
+        if not inplace and not self.regression:
+            # Classifier on a short (non-streamed, bf16) context: re-projecting K/V per query chunk
+            # is cheap there (<= ~7% of predict time measured), not worth +2 KB / row.
+            return
+        extra = (0 if inplace else B * N * D * 4) + (B * N * D * 2 if self.regression else 0)
+        if not stream_infer.kv_cache_fits(extra):
+            return
+        ca = self.cross_attn
+        ret = self.reg.retrieval if self.regression else None
+        with stream_infer.phase("cross-attn K/V cache" + (" (in place)" if inplace else "")):
+            kv, kr = stream_infer.build_kv_cache(ctx, ca.norm_kv, ca.k_proj, ca.v_proj, ca.n_heads,
+                                                 ret_norm=None if ret is None else ret.norm_kv,
+                                                 ret_k_proj=None if ret is None else ret.k_proj)
+        del cache["context_hidden"], ctx
+        cache["xattn_kv"] = kv
+        if kr is not None:
+            cache["ret_k"] = kr
 
     @torch.no_grad()
     def predict_from_cache(self, cache: dict, x_q: Tensor) -> Tensor:
@@ -445,6 +482,12 @@ class FirePFN(nn.Module):
         if self.regression:
             rows = rows + self.reg.task.to(rows.dtype)
             query_aligned = self.query_proj(rows)
+            if "xattn_kv" in cache:
+                conditioned = self.cross_attn.forward_cached(query_aligned, *cache["xattn_kv"])
+                mean, std = self.reg.retrieval.forward_cached(query_aligned, cache["ret_k"], cache["z_ctx"])
+                return self.reg.head(conditioned, mean, std).permute(1, 0, 2)
             conditioned = self.cross_attn(query_aligned, cache["context_hidden"])
             return self.reg.decode(query_aligned, cache["context_hidden"], conditioned, cache["z_ctx"])
+        if "xattn_kv" in cache:
+            return self._decode(self.cross_attn.forward_cached(self.query_proj(rows), *cache["xattn_kv"]))
         return self._decode(self.cross_attn(self.query_proj(rows), cache["context_hidden"]))

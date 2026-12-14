@@ -537,6 +537,176 @@ def cross_attn_streamed(q, context, norm_kv, k_proj, v_proj, key_rows=65536, max
     return (acc / l.unsqueeze(-1)).to(q.dtype)
 
 
+def xattn_kv_cache_enabled() -> bool:
+    """FIREPFN_XATTN_KV_CACHE (default 1): after a streamed context build (classification), turn
+    the context buffer into the cross-attention keys/values in place (build_kv_inplace), so
+    predict projects them once instead of once per query chunk. 0 = old per-chunk path."""
+    return os.environ.get("FIREPFN_XATTN_KV_CACHE", "1").strip().lower() not in ("0", "false", "no")
+
+
+# Keys per fused-attention call on the cached K/V: the interleaved layout strides 2 * D elements
+# per key row, so a chunk spans keys x 2D elements; 2**19 keys x 2048 = 2**30 stays inside int32.
+_KV_KEY_CHUNK = 2**19
+
+
+def kv_cache_fits(nbytes: int) -> bool:
+    """Whether nbytes of extra GPU memory for cached keys/values leave a working-set margin
+    (FIREPFN_XATTN_KV_MARGIN_GB, default 4) free."""
+    if nbytes <= 0:
+        return True
+    margin = float(os.environ.get("FIREPFN_XATTN_KV_MARGIN_GB", 4)) * 2**30
+    return nbytes * 1.05 + margin <= _free_gpu_bytes()
+
+
+@torch.no_grad()
+def build_kv_cache(ctx, norm_kv, k_proj, v_proj, n_heads, ret_norm=None, ret_k_proj=None, rows=65536):
+    """Project the processed context (B, N, D) once into the cross-attention keys/values (and the
+    regression retrieval keys when ret_k_proj is given).
+
+    K/V are stored interleaved, row r = [k_r (D bf16), v_r (D bf16)]: for an fp32 contiguous
+    context this is written IN PLACE into the context's own storage (4 * D bytes per row; each row
+    only into its own slot, after it has been read), otherwise into a new buffer. Retrieval keys
+    (bf16, the same precision the autocast k_proj produced before) always need a new buffer.
+    Returns ((K, V), Kr or None) as (B, H, N, d) bf16 views; an in-place build consumes ctx."""
+    B, N, D = ctx.shape
+    d = D // n_heads
+    inplace = ctx.dtype == torch.float32 and ctx.is_contiguous()
+    kv = (ctx.view(torch.bfloat16).view(B, N, 2, D) if inplace
+          else torch.empty(B, N, 2, D, dtype=torch.bfloat16, device=ctx.device))
+    kr = None if ret_k_proj is None else torch.empty(B, N, D, dtype=torch.bfloat16, device=ctx.device)
+    for s in range(0, N, rows):
+        x = ctx[:, s:s + rows]
+        if kr is not None:
+            kr[:, s:s + rows] = ret_k_proj(ret_norm(x)).to(torch.bfloat16)
+        xn = norm_kv(x)
+        k = k_proj(xn).to(torch.bfloat16)
+        v = v_proj(xn).to(torch.bfloat16)
+        del xn, x
+        kv[:, s:s + rows, 0] = k
+        kv[:, s:s + rows, 1] = v
+        del k, v
+    kv = kv.view(B, N, 2, n_heads, d)
+    K, V = kv[:, :, 0].permute(0, 2, 1, 3), kv[:, :, 1].permute(0, 2, 1, 3)
+    Kr = None if kr is None else kr.view(B, N, n_heads, d).permute(0, 2, 1, 3)
+    return (K, V), Kr
+
+
+def build_kv_inplace(buf, norm_kv, k_proj, v_proj, n_heads, rows=65536):
+    """build_kv_cache for an fp32 context buffer (in place): returns K, V."""
+    return build_kv_cache(buf, norm_kv, k_proj, v_proj, n_heads, rows=rows)[0]
+
+
+def _attend_chunk_manual(q, k, v, scale, max_score_elems=2**28):
+    """Exact (out fp32, lse fp32) of softmax(q k^T * scale) v in fp32 (autocast off), query-chunked."""
+    with torch.autocast(q.device.type, enabled=False):
+        return _attend_chunk_manual_fp32(q, k, v, scale, max_score_elems)
+
+
+def _attend_chunk_manual_fp32(q, k, v, scale, max_score_elems):
+    B, H, Nq, d = q.shape
+    n = k.shape[2]
+    kf, vf = k.float(), v.float()
+    out = torch.empty(B, H, Nq, v.shape[-1], device=q.device)
+    lse = torch.empty(B, H, Nq, device=q.device)
+    cq = max(1, max_score_elems // max(B * H * n, 1))
+    for a in range(0, Nq, cq):
+        s = torch.matmul(q[:, :, a:a + cq].float() * scale, kf.transpose(-2, -1))
+        m = s.amax(-1, keepdim=True)
+        p = torch.exp(s - m)
+        del s
+        l = p.sum(-1, keepdim=True)
+        out[:, :, a:a + cq] = torch.matmul(p, vf) / l
+        lse[:, :, a:a + cq] = (m + torch.log(l)).squeeze(-1)
+        del p
+    return out, lse
+
+
+_FLASH_LSE_OK = {"ok": True}
+
+
+def _attend_chunk(q, k, v, scale):
+    """(out fp32, lse fp32) over one key chunk: fused flash kernel (returns the log-sum-exp) when
+    available, else the fp32 manual path."""
+    if _FLASH_LSE_OK["ok"] and q.is_cuda:
+        try:
+            res = torch.ops.aten._scaled_dot_product_flash_attention(
+                q.to(k.dtype), k, v, 0.0, False, False, scale=scale)
+            return res[0].float(), res[1].float()
+        except (RuntimeError, NotImplementedError, AttributeError):
+            _FLASH_LSE_OK["ok"] = False
+    return _attend_chunk_manual(q, k, v, scale)
+
+
+@torch.no_grad()
+def attend_cached_kv(q, K, V):
+    """softmax(q K^T / sqrt(d)) V over cached K/V (B, H, N, d) (build_kv_inplace), exact: fused
+    attention per key chunk, chunks merged by their log-sum-exp. q (B, H, Nq, d) already carries
+    the length temperature. Returns (B, H, Nq, d) in q's dtype."""
+    d = q.shape[-1]
+    scale = d ** -0.5
+    N = K.shape[2]
+    out = lse = None
+    for s in range(0, N, _KV_KEY_CHUNK):
+        o, l = _attend_chunk(q, K[:, :, s:s + _KV_KEY_CHUNK], V[:, :, s:s + _KV_KEY_CHUNK], scale)
+        if out is None:
+            out, lse = o, l
+            continue
+        m = torch.maximum(lse, l)
+        a, b = torch.exp(lse - m), torch.exp(l - m)
+        out = (out * a.unsqueeze(-1) + o * b.unsqueeze(-1)) / (a + b).unsqueeze(-1)
+        lse = m + torch.log(a + b)
+        del o, l, a, b, m
+    return out.to(q.dtype)
+
+
+_MOMENT_KEY_CHUNK = 2**17       # fp32 key copies per chunk: 2**17 x D x 4 bytes = 512 MiB at D = 1024
+_EFF_LSE_OK = {"ok": True}
+
+
+def _attend_chunk_fp32(q, k, v, scale):
+    """(out, lse) fp32 of softmax(q k^T * scale) v, autocast off: fused memory-efficient kernel
+    (returns the log-sum-exp), else the manual fp32 path."""
+    with torch.autocast(q.device.type, enabled=False):
+        if _EFF_LSE_OK["ok"] and q.is_cuda:
+            try:
+                res = torch.ops.aten._scaled_dot_product_efficient_attention(
+                    q, k, v, None, True, 0.0, False, scale=scale)
+                return res[0].float(), res[1][..., :q.shape[2]].float()
+            except (RuntimeError, NotImplementedError, AttributeError):
+                _EFF_LSE_OK["ok"] = False
+        return _attend_chunk_manual(q, k, v, scale)
+
+
+@torch.no_grad()
+def attend_cached_moments(q, Kr, z):
+    """Regression retrieval over cached bf16 keys Kr (B, H, N, d): attention-weighted [z, z^2]
+    per query row and head, in fp32 (autocast off; m2 - m1^2 needs it), key-chunked with an exact
+    log-sum-exp merge. q (B, H, Nq, d) carries the length temperature. Returns (B, H, Nq, 2) fp32."""
+    B, H, Nq, d = q.shape
+    N = Kr.shape[2]
+    scale = d ** -0.5
+    q = q.float()
+    z = z.float()
+    out = lse = None
+    with torch.autocast(q.device.type, enabled=False):
+        for s in range(0, N, _MOMENT_KEY_CHUNK):
+            e = min(N, s + _MOMENT_KEY_CHUNK)
+            k = Kr[:, :, s:e].float()
+            zc = z[:, s:e]
+            # values padded to 8 (kernel alignment), not to the head dim
+            v = F.pad(torch.stack([zc, zc * zc], -1), (0, 6))[:, None].expand(B, H, e - s, 8).contiguous()
+            o, l = _attend_chunk_fp32(q, k, v, scale)
+            del k, v
+            if out is None:
+                out, lse = o, l
+                continue
+            m = torch.maximum(lse, l)
+            a, b = torch.exp(lse - m), torch.exp(l - m)
+            out = (out * a.unsqueeze(-1) + o * b.unsqueeze(-1)) / (a + b).unsqueeze(-1)
+            lse = m + torch.log(a + b)
+    return out[..., :2]
+
+
 # ---------------------------------------------------------------------- #
 #  Backbone
 # ---------------------------------------------------------------------- #

@@ -135,6 +135,21 @@ class RegressionRetrieval(nn.Module):
         return mean, std
 
 
+    def forward_cached(self, query: Tensor, Kr: Tensor, z_ctx: Tensor):
+        """forward() against retrieval keys projected once (stream_infer.build_kv_cache):
+        query (B, Nq, D), Kr (B, H, Nc, d) bf16, z_ctx (B, Nc). Returns mean, std (B, Nq, 1)."""
+        B, Nq, _ = query.shape
+        Nc = Kr.shape[2]
+        q = self.q_proj(self.norm_q(query)).view(B, Nq, self.n_heads, self.head_dim).transpose(1, 2)
+        if self.len_temp:
+            tau = self.len_temp_alpha * math.log(max(Nc, 2))
+            q = q * tau.to(q.dtype).view(1, -1, 1, 1)
+        out = stream_infer.attend_cached_moments(q, Kr, z_ctx).mean(1)     # (B, Nq, 2)
+        mean = out[..., :1]
+        std = (out[..., 1:2] - mean.square()).clamp_min(1e-6).sqrt()
+        return mean, std
+
+
 class QuantileHead(nn.Module):
     """[LayerNorm(h), mu_hat, sigma_hat] -> 999 residuals -> sort(mu_hat + sigma_hat * r)."""
 
