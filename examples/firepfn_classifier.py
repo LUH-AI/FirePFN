@@ -142,7 +142,8 @@ print(f"5-fold ROC AUC: {scores.mean():.4f} +- {scores.std():.4f}")
 # | option | default | effect |
 # |---|---|---|
 # | `n_estimators` | `2` | ensemble members (different class / feature / row shifts); more is slower, often a bit better |
-# | `max_context_rows` | `100_000` | stratified subsample of larger training sets; `None` uses every row (streams beyond 262k rows) |
+# | `max_context_rows` | `100_000` | context rows per member: larger training sets are split into disjoint stratified parts, one per member; `None` uses every row (streams beyond 262k rows) |
+# | `context_sampling` | `"disjoint"` | `"shared"`: one stratified subset of `max_context_rows` rows for all members |
 # | `max_features` | `200` | wider tables are reduced by ANOVA feature selection |
 # | `softmax_temperature` | `1.0` | divides the logits before the softmax |
 # | `precision` | `"bf16"` | `"fp16"` / `"fp32"` autocast precision |

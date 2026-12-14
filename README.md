@@ -124,8 +124,10 @@ cached by `huggingface_hub` after the first download. Pass `model_path=...` (or 
 Defaults (the protocol of the shipped `results/`, except the ensemble size: see
 [Evaluation](#evaluation)): at most 200 features (ANOVA F-score
 selection, scored on at most 20k stratified training rows: `feature_selection="f_classif_sub"`),
-at most 100,000 context rows (a stratified random subset of larger training sets:
-`max_context_rows=100_000`; `None` uses every row), two ensemble members, softmax temperature 1.0,
+at most 100,000 context rows per ensemble member (larger training sets are split into disjoint
+class-stratified parts of at most 100,000 rows, and each member is fitted on its own part:
+`max_context_rows=100_000`, `context_sampling="disjoint"`; `"shared"` gives all members one stratified
+random subset; `None` uses every row), two ensemble members, softmax temperature 1.0,
 bf16. More than 10 classes: `many_class_strategy="tree"` (default; a balanced class tree, fast), `"ecoc"`
 (error-correcting output codes: slightly more accurate, about 3x slower) or `"ovr"`. See `FirePFNClassifier`'s
 docstring for the options (ensembling, many-class strategies).
