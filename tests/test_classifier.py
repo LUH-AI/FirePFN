@@ -170,6 +170,33 @@ def test_max_context_rows_subsamples(model_path):
 
 
 @gpu
+def test_max_context_rows_disjoint_members(model_path):
+    X, y = _blobs(3, n=1200)
+    clf = FirePFNClassifier(model_path=model_path, n_estimators=2, max_context_rows=300).fit(X, y)
+    assert len(clf.members_) == 2
+    _check_proba(clf.predict_proba(X[:50]), 50, 3)
+    assert clf.score(X, y) > 0.9
+    shared = FirePFNClassifier(model_path=model_path, n_estimators=2, max_context_rows=300,
+                               context_sampling="shared").fit(X, y)
+    assert shared.members_ is None
+    _check_proba(shared.predict_proba(X[:50]), 50, 3)
+
+
+def test_disjoint_parts():
+    from firepfn.classifier import _disjoint_parts
+
+    y = np.r_[np.zeros(900), np.ones(97), np.full(3, 2)].astype(int)
+    parts = _disjoint_parts(y, 4, seed=0)
+    assert len(parts) == 4
+    for p in parts:
+        assert set(y[p]) == {0, 1, 2}                              # every part holds every class
+        assert abs((y[p] == 0).sum() - 225) <= 1 and abs((y[p] == 1).sum() - 24.25) <= 1
+    common = np.flatnonzero(y < 2)                                  # classes with >= 4 rows: disjoint
+    assert sum(np.isin(common, p).sum() for p in parts) == len(common)
+    assert np.array_equal(np.sort(np.concatenate([p[y[p] < 2] for p in parts])), common)
+
+
+@gpu
 def test_dataframe_wrapper(model_path):
     from firepfn.encoding import make_dataframe_classifier
 

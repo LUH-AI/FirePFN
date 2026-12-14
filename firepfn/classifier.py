@@ -28,6 +28,56 @@ from sklearn.utils.validation import check_is_fitted
 _model_cache: dict = {}
 
 
+def _disjoint_parts(y: np.ndarray, k: int, seed: int) -> list:
+    """Split range(len(y)) into k disjoint class-stratified parts (sorted index arrays): every
+    class's rows are shuffled and dealt round-robin from a random offset, so all parts have the
+    same class proportions. Rows of a class with fewer than k rows go into every part, so that
+    every part holds every class."""
+    rng = np.random.RandomState(seed)
+    parts = [[] for _ in range(k)]
+    for c in np.unique(y):
+        idx = rng.permutation(np.flatnonzero(y == c))
+        if len(idx) < k:
+            for p in parts:
+                p.append(idx)
+            continue
+        off = rng.randint(k)
+        for j in range(k):
+            parts[j].append(idx[(j - off) % k::k])
+    return [np.sort(np.concatenate(p)) for p in parts]
+
+
+def _full_windows(y: np.ndarray, n_members: int, rows: int, seed: int) -> list:
+    """n_members class-stratified subsets of ``rows`` rows each that overlap as little as
+    possible: the rows are put in a cyclic class-interleaved order (every class's rows shuffled
+    and spread evenly over the cycle, so any window holds the class proportions), and member j
+    takes the window of ``rows`` rows starting at j * N / n_members. Windows are disjoint when
+    n_members * rows <= N; otherwise the overlap is spread evenly. Rows of a class with fewer
+    than ceil(N / rows) rows go into every subset, so that every subset holds every class."""
+    rng = np.random.RandomState(seed)
+    k = -(-len(y) // rows)
+    keys, order, rare = [], [], []
+    for c in np.unique(y):
+        idx = rng.permutation(np.flatnonzero(y == c))
+        if len(idx) < k:
+            rare.append(idx)
+            continue
+        order.append(idx)
+        keys.append((np.arange(len(idx)) + rng.rand()) / len(idx))
+    order = np.concatenate(order)
+    keys = np.concatenate(keys)
+    order = order[np.lexsort((rng.rand(len(keys)), keys))]
+    rare = np.concatenate(rare) if rare else np.zeros(0, dtype=np.int64)
+    n = len(order)
+    w = min(rows - len(rare), n)
+    out = []
+    for j in range(n_members):
+        start = (j * n) // n_members
+        sel = order[(start + np.arange(w)) % n]
+        out.append(np.sort(np.concatenate([sel, rare])))
+    return out
+
+
 def _member_batch_rows() -> int:
     """Context rows (members x rows) one batched context-cache build may use."""
     v = os.environ.get("FIREPFN_MEMBER_BATCH_ROWS")
@@ -70,10 +120,16 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
     many_class_kwargs : dict or None
         Options for ClassDecomposition ("ecoc", "ovr"), e.g. {"n_columns": 12} for "ecoc".
     max_context_rows : int or None, default=100_000
-        Fit on a stratified random subset (seeded by ``random_state``) of at most this many
-        training rows. FirePFN was trained on contexts of up to 32,768 rows; beyond ~100k rows
-        more context no longer pays for its cost. None uses every training row (linear cost, runs
-        to millions of rows on one GPU).
+        Context rows per ensemble member. Larger training sets are subsampled as
+        ``context_sampling`` says. FirePFN was trained on contexts of up to 32,768 rows; beyond
+        ~100k rows more context no longer pays for its cost. None uses every training row (linear
+        cost, runs to millions of rows on one GPU).
+    context_sampling : {"disjoint", "shared"}, default="disjoint"
+        How a training set of more than ``max_context_rows`` rows is subsampled. "disjoint": it is
+        split into ceil(n_rows / max_context_rows) disjoint class-stratified parts (seeded by
+        ``random_state``) and member j is fitted on part j (parts are reused, with new shifts, when
+        there are more members than parts); every member has its own preprocessing. "shared": one
+        stratified random subset of ``max_context_rows`` rows for all members.
     precision : {"bf16", "fp16", "fp32"}, default="bf16"
         Autocast precision on GPU.
     device : str or None
@@ -94,6 +150,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         many_class_strategy: str = "tree",
         many_class_kwargs: Optional[dict] = None,
         max_context_rows: Optional[int] = 100_000,
+        context_sampling: str = "disjoint",
         precision: str = "bf16",
         device: Optional[str] = None,
         random_state: int = 42,
@@ -109,6 +166,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         self.many_class_strategy = many_class_strategy
         self.many_class_kwargs = many_class_kwargs
         self.max_context_rows = max_context_rows
+        self.context_sampling = context_sampling
         self.precision = precision
         self.device = device
         self.random_state = random_state
@@ -173,7 +231,14 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
     # ------------------------------------------------------------------ #
 
     def fit(self, X, y):
+        if self.context_sampling not in ("disjoint", "shared"):
+            raise ValueError(f"context_sampling must be 'disjoint' or 'shared', got {self.context_sampling!r}")
+        self.members_ = None
         if self.max_context_rows is not None and len(y) > self.max_context_rows:
+            if self.context_sampling == "disjoint":
+                if os.environ.get("FIREPFN_DISJOINT_MODE", "sequential") == "batched":
+                    return self._fit_disjoint_batched(X, y)
+                return self._fit_disjoint(X, y)
             from sklearn.model_selection import train_test_split
             y_arr = np.asarray(y)
             idx = np.arange(len(y_arr))
@@ -219,6 +284,79 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         self.state_ = self._make_state(X_train, torch.tensor(y_enc, dtype=torch.float32))
         return self
 
+    def _fit_disjoint(self, X, y):
+        """One single-member classifier per ensemble member, each on its own disjoint
+        class-stratified part of the training rows (context_sampling="disjoint")."""
+        self.label_encoder_ = LabelEncoder()
+        y_enc = self.label_encoder_.fit_transform(np.asarray(y))
+        self.classes_ = self.label_encoder_.classes_
+        self.n_classes_ = len(self.classes_)
+        X_num = np.asarray(X, dtype=np.float32)
+        k = -(-len(y_enc) // int(self.max_context_rows))
+        if os.environ.get("FIREPFN_DISJOINT_PARTS", "split") == "full":
+            parts = _full_windows(y_enc, self.n_estimators, int(self.max_context_rows),
+                                  self.random_state)
+            k = len(parts)
+        else:
+            parts = _disjoint_parts(y_enc, k, self.random_state)
+        self.members_ = []
+        for j in range(self.n_estimators):
+            idx = parts[j % k]
+            member = sklearn.base.clone(self).set_params(
+                n_estimators=1, max_context_rows=None, random_state=self.random_state + j)
+            self.members_.append(member.fit(X_num[idx], y_enc[idx]))
+        self.device_ = self.members_[0].device_
+        self.decomposition_ = self.tree_ = self.state_ = None
+        return self
+
+    def _fit_disjoint_batched(self, X, y):
+        """context_sampling="disjoint" with ONE preprocessing pipeline (fitted on part 0) and the
+        members' context caches built as batches of tables, as for shared members: the parts are
+        trimmed to a common length (they differ by at most a few rows)."""
+        self.device_ = self._resolve_device()
+        self.model_, self.config_ = self._load_model(self.device_)
+        if str(self.device_).startswith("cuda"):
+            from firepfn.model import kernel_sweep
+            kernel_sweep.ensure(self, self.device_)
+        self.label_encoder_ = LabelEncoder()
+        y_enc = self.label_encoder_.fit_transform(np.asarray(y))
+        self.classes_ = self.label_encoder_.classes_
+        self.n_classes_ = len(self.classes_)
+        if self.n_classes_ > self.model_.decoder[-1].out_features:
+            return self._fit_disjoint(X, y)                       # many classes: per-member fits
+        X_num = np.asarray(X, dtype=np.float32)
+        k = -(-len(y_enc) // int(self.max_context_rows))
+        parts = _disjoint_parts(y_enc, k, self.random_state)
+        L = min(len(p) for p in parts)
+        rng = np.random.RandomState(self.random_state)
+        parts = [np.sort(rng.choice(p, L, replace=False)) if len(p) > L else p for p in parts]
+        self.decomposition_ = self.tree_ = None
+        self._fit_pipeline(X_num[parts[0]], y_enc[parts[0]])
+        # transform only the rows of the parts the members use (E parts of ~max_context_rows rows)
+        used = sorted({j % k for j in range(self.n_estimators)})
+        sel = np.concatenate([parts[u] for u in used])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            X_train = torch.tensor(self.pipeline_.transform(X_num[sel]), dtype=torch.float32)
+        pos = {u: torch.arange(i * L, (i + 1) * L) for i, u in enumerate(used)}
+        rows = [pos[j % k] for j in range(self.n_estimators)]
+        self.state_ = self._make_state(X_train, torch.tensor(y_enc[sel], dtype=torch.float32), member_rows=rows)
+        return self
+
+    def _members_proba(self, X_num: np.ndarray) -> np.ndarray:
+        probas = []
+        for m in self.members_:
+            p = np.zeros((len(X_num), self.n_classes_), dtype=np.float64)
+            p[:, m.classes_] = m.predict_proba(X_num)
+            probas.append(p)
+        if not self.average_logits:
+            return np.mean(probas, axis=0)
+        # mean of the members' log-probabilities = mean of their softmax-centred logits
+        logp = np.mean([np.log(np.clip(p, 1e-30, None)) for p in probas], axis=0)
+        logp -= logp.max(axis=1, keepdims=True)
+        out = np.exp(logp)
+        return out / out.sum(axis=1, keepdims=True)
+
     def _fit_pipeline(self, X_num: np.ndarray, y_enc: np.ndarray) -> torch.Tensor:
         from firepfn.preprocessing import make_preprocessing_pipeline
         self.pipeline_ = make_preprocessing_pipeline(max_features=self.max_features,
@@ -240,12 +378,13 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
                                           torch.tensor(labels, dtype=torch.float32))
         return self
 
-    def _make_state(self, X_train: torch.Tensor, y_train: torch.Tensor) -> dict:
-        """Encode the labelled rows once per ensemble member; returns what predicting needs."""
+    def _make_state(self, X_train: torch.Tensor, y_train: torch.Tensor, member_rows=None) -> dict:
+        """Encode the labelled rows once per ensemble member; returns what predicting needs.
+        member_rows: per member, the (equally many) rows of X_train that are its context."""
         from firepfn.ensemble import apply_ensemble_member, make_ensemble_configurations
         from firepfn.model.stream_infer import stream_ctx_rows
         dev = self.device_
-        n_train = X_train.shape[0]
+        n_train = X_train.shape[0] if member_rows is None else len(member_rows[0])
         # Long contexts: build each member's input on the host and move only that to the GPU.
         thr = stream_ctx_rows()
         member_dev = "cpu" if thr > 0 and n_train > thr else dev
@@ -253,7 +392,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         ys = y_train.unsqueeze(1).to(member_dev)                           # (N, 1)
         n_cls = len(torch.unique(ys))
         configs = make_ensemble_configurations(
-            xs.shape[2], n_cls, n_train, self.n_estimators,
+            xs.shape[2], n_cls, n_train, self.n_estimators if member_rows is None else len(member_rows),
             self.feature_shift, self.row_shift, self.random_state)
         self.model_.to(dev).eval()
         # Members share every shape, so several of them run as one batch of tables; a group's
@@ -267,7 +406,11 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         caches = []
         with torch.inference_mode(), self._autocast():
             for grp in groups:
-                members = [apply_ensemble_member(xs, ys, configs[j], n_train, n_cls) for j in grp]
+                if member_rows is None:
+                    members = [apply_ensemble_member(xs, ys, configs[j], n_train, n_cls) for j in grp]
+                else:
+                    members = [apply_ensemble_member(xs[member_rows[j].to(member_dev)], ys[member_rows[j].to(member_dev)],
+                                                     configs[j], n_train, n_cls) for j in grp]
                 x_ = torch.cat([m[0] for m in members], dim=1).to(dev)       # (N, g, H)
                 y_ = torch.cat([m[1] for m in members], dim=1).to(dev)       # (N, g)
                 del members
@@ -282,6 +425,8 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
     def predict_proba(self, X) -> np.ndarray:
         check_is_fitted(self)
         X_num = np.asarray(X, dtype=np.float32)
+        if getattr(self, "members_", None):
+            return self._members_proba(X_num)
         if self.decomposition_ is not None:
             return self.decomposition_.predict_proba(X_num)
         with warnings.catch_warnings():
