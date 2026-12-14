@@ -16,12 +16,17 @@ every query row (firepfn.model.regression). The inference recipe follows LightPF
   y; member 1 fits log(y) when min(y) > 0 and the training targets' sample skewness is
   >= ``log_skew`` (default 2), otherwise -y. Further members repeat that pair with other feature
   shifts.
+* Training sets above ``max_context_rows`` are subsampled per member (``context_sampling``):
+  "stratified" (default) gives every member its own subset with the same share of each of 20
+  target-quantile strata, the members' subsets rotated through the strata so they overlap as little
+  as possible; "random" uses one shared uniform subset.
 * Every member encodes its context once in ``fit``; ``predict*`` maps each member's quantiles back
   to the original units (exp for log, reversed tau grid for -y) and averages the members' quantile
   curves (their L2-Wasserstein barycenter, still monotone).
 * ``predict`` returns the mean of the averaged predictive distribution: the trapezoidal integral of
   the quantile curve over tau in [0, 1], with constant extrapolation on [0, 0.001] and
-  [0.999, 1]; ``predict(X, output="median")`` the median.
+  [0.999, 1]; ``predict(X, output="median")`` the median. Member averaging, the inverse target
+  transforms and the mean run on the GPU in float64; only the requested outputs are copied back.
 
 DataFrames are accepted: non-numeric columns are ordinal-encoded (categories in sorted order,
 unseen categories -> -1, missing values stay NaN; FirePFN handles missing values itself).
@@ -51,6 +56,41 @@ def quantile_curve_mean(q: np.ndarray) -> np.ndarray:
     return inner + TAUS[0] * q[..., 0] + (1.0 - TAUS[-1]) * q[..., -1]
 
 
+def _quantile_curve_mean_torch(q: torch.Tensor) -> torch.Tensor:
+    """quantile_curve_mean on a float64 tensor (..., 999) with the uniform TAUS grid."""
+    h = 1.0 / (NUM_QUANTILES + 1)
+    inner = h * (q[..., 1:-1].sum(-1) + 0.5 * (q[..., 0] + q[..., -1]))
+    return inner + TAUS[0] * q[..., 0] + (1.0 - TAUS[-1]) * q[..., -1]
+
+
+def _interp_weights(quantiles: np.ndarray):
+    """Indices and weights of linear interpolation at ``quantiles`` on TAUS (as np.interp,
+    constant beyond the ends)."""
+    t = np.clip(np.asarray(quantiles, dtype=np.float64), TAUS[0], TAUS[-1])
+    hi = np.clip(np.searchsorted(TAUS, t, side="right"), 1, NUM_QUANTILES - 1)
+    lo = hi - 1
+    w = (t - TAUS[lo]) / (TAUS[hi] - TAUS[lo])
+    return lo, hi, w
+
+
+def _stratified_subsets(y: np.ndarray, n: int, n_members: int, random_state, n_bins: int = 20):
+    """Per-member target-quantile-stratified row subsets of size <= n (sorted indices): each of
+    ``n_bins`` quantile strata contributes its share of n, taken as a window of a shuffled stratum
+    that moves on by its share from one member to the next, so members overlap as little as possible."""
+    rng = np.random.default_rng(random_state)
+    order = np.argsort(y, kind="mergesort")
+    pools = [rng.permutation(s) for s in np.array_split(order, n_bins)]
+    takes = [max(1, int(round(len(p) * n / len(y)))) for p in pools]
+    out = []
+    for m in range(n_members):
+        parts = []
+        for pool, k in zip(pools, takes):
+            L = len(pool)
+            parts.append(pool[((m * k) % L + np.arange(min(k, L))) % L])
+        out.append(np.sort(np.concatenate(parts))[:n])
+    return out
+
+
 def _skewness(y: np.ndarray) -> float:
     """Adjusted Fisher-Pearson sample skewness (as pandas.Series.skew)."""
     n = len(y)
@@ -76,15 +116,21 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         Ensemble members (see the module docstring). 1 = raw target only.
     log_skew : float or None, default=2.0
         Skewness threshold for the log-target member; None always uses -y.
-    max_features : int, default=100
+    max_features : int, default=500
         Feature budget: wider tables are reduced to this many columns by ``feature_selection``;
-        also the reference of the feature-count scaling (the model was trained on <= 100).
+        also the reference of the feature-count scaling. The model was trained on <= 100 features,
+        but keeping more columns helps on wide tables (500 vs 100: never worse, up to -20% RMSE on
+        TabArena/BeyondArena Lite regression tasks; 2026-12 ablation).
     feature_selection : str, default="random"
         See firepfn.preprocessing.make_preprocessing_pipeline (only the unsupervised choices
         "random" and "none" apply to regression).
     max_context_rows : int or None, default=100_000
-        Fit on a random subset (seeded by ``random_state``) of at most this many training rows.
+        Each member fits on at most this many training rows (subsets seeded by ``random_state``).
         None uses every training row.
+    context_sampling : {"stratified", "random"}, default="stratified"
+        How the subsets above ``max_context_rows`` are drawn: "stratified" = one subset per member,
+        stratified on target quantiles (never worse and slightly better than "random" in the 2026-12
+        TabArena/BeyondArena Lite ablation); "random" = one uniform subset shared by all members.
     query_chunk : int, default=8192
         Query rows per forward pass.
     precision : {"bf16", "fp16", "fp32"}, default="bf16"
@@ -99,9 +145,10 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         model_path: Optional[str] = None,
         n_estimators: int = 2,
         log_skew: Optional[float] = 2.0,
-        max_features: int = 100,
+        max_features: int = 500,
         feature_selection: str = "random",
         max_context_rows: Optional[int] = 100_000,
+        context_sampling: str = "stratified",
         query_chunk: int = 8192,
         precision: str = "bf16",
         device: Optional[str] = None,
@@ -113,6 +160,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         self.max_features = max_features
         self.feature_selection = feature_selection
         self.max_context_rows = max_context_rows
+        self.context_sampling = context_sampling
         self.query_chunk = query_chunk
         self.precision = precision
         self.device = device
@@ -168,6 +216,15 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
             return -y
         return y
 
+    def _inverse_quantiles_torch(self, kind: str, q: torch.Tensor) -> torch.Tensor:
+        """_inverse_quantiles on a float64 tensor (M, 999)."""
+        if kind == "log":
+            lo, hi = self.y_min_, self.y_max_
+            return torch.exp(q.clamp(-700, 700)).clamp(max(lo - (hi - lo), 0.0), hi + (hi - lo))
+        if kind == "flip":
+            return -q.flip(-1)
+        return q
+
     def _inverse_quantiles(self, kind: str, q: np.ndarray) -> np.ndarray:
         """q (M, 999) in the member's target space -> original units, ascending in tau."""
         if kind == "log":
@@ -177,25 +234,67 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
             return -q[:, ::-1]
         return q
 
+    def _resolve_device(self) -> str:
+        return self.device or ("cuda" if torch.cuda.is_available() else "cpu")
+
+    # ------------------------------------------------------------------ #
+    #  warm-up
+    # ------------------------------------------------------------------ #
+
+    def warmup(self, *, force: bool = False) -> dict:
+        """Prepare this process for fits with these settings, without seeing any data: load the
+        regression network (kept per process) and, on a GPU without shipped kernel configurations,
+        autotune every Triton kernel key a fit can reach (firepfn.model.kernel_sweep). The first fit
+        does the same on its own; calling this first keeps the cost out of it. ``force`` sweeps even
+        when the GPU has a shipped table or the machine's table is already covered.
+
+        Returns a report: ``device``, ``sweep`` (None when nothing had to be tuned) and
+        ``seconds``."""
+        import time
+
+        from firepfn.model import kernel_sweep
+
+        t0 = time.perf_counter()
+        device = self._resolve_device()
+        self._load_model(device)
+        rep = None
+        if str(device).startswith("cuda"):
+            rep = (kernel_sweep.sweep(self, device) if force
+                   else kernel_sweep.ensure(self, device))
+        return {"device": device, "sweep": rep, "seconds": time.perf_counter() - t0}
+
     # ------------------------------------------------------------------ #
     #  fit / predict
     # ------------------------------------------------------------------ #
 
     def fit(self, X, y):
-        self.device_ = self.device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.device_ = self._resolve_device()
         self.model_, self.config_ = self._load_model(self.device_)
+        if str(self.device_).startswith("cuda"):
+            # GPU without shipped kernel configurations: autotune every reachable key now, once
+            # (firepfn.model.kernel_sweep), not shape by shape in later fits.
+            from firepfn.model import kernel_sweep
+            kernel_sweep.ensure(self, self.device_)
         X = self._encode_frame(X, fit=True)
         y = np.asarray(y, dtype=np.float64).reshape(-1)
         ok = np.isfinite(y)
         X, y = X[ok], y[ok]
         if len(y) == 0:
             raise ValueError("no finite training targets")
+        n_members = max(int(self.n_estimators), 1)
+        if self.context_sampling not in ("stratified", "random"):
+            raise ValueError(f"context_sampling must be 'stratified' or 'random', got {self.context_sampling!r}")
+        rows = [None] * n_members                          # None = every training row
         if self.max_context_rows is not None and len(y) > self.max_context_rows:
-            idx = np.random.default_rng(self.random_state).choice(len(y), int(self.max_context_rows),
-                                                                  replace=False)
-            X, y = X[idx], y[idx]
-        self.y_min_, self.y_max_ = float(y.min()), float(y.max())
-        self.skew_ = _skewness(y)
+            cap = int(self.max_context_rows)
+            if self.context_sampling == "stratified":
+                rows = _stratified_subsets(y, cap, n_members, self.random_state)
+            else:
+                rows = [np.random.default_rng(self.random_state).choice(len(y), cap, replace=False)] * n_members
+        # Target statistics and the preprocessing fit come from member 0's rows.
+        y0 = y if rows[0] is None else y[rows[0]]
+        self.y_min_, self.y_max_ = float(y0.min()), float(y0.max())
+        self.skew_ = _skewness(y0)
         use_log = self.log_skew is not None and self.y_min_ > 0 and self.skew_ >= self.log_skew
         second = "log" if use_log else "flip"
 
@@ -205,12 +304,11 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
                                                      random_state=self.random_state)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            X_proc = self.pipeline_.fit_transform(X)
+            X_proc = self.pipeline_.fit_transform(X if rows[0] is None else X[rows[0]])
         n_feat = X_proc.shape[1]
 
         # Members: (target transform, circular feature shift).
         rng = np.random.default_rng(self.random_state)
-        n_members = max(int(self.n_estimators), 1)
         shifts = [0] + list(rng.permutation(np.arange(1, max(n_feat, 2)))[:n_members])
         kinds = ["identity", second]
         self.members_ = [(kinds[m % 2], int(shifts[m // 2]) % max(n_feat, 1)) for m in range(n_members)]
@@ -220,8 +318,14 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         self.caches_, self.norm_ = [], []
         self.model_.to(dev).eval()
         with torch.inference_mode(), self._autocast():
-            for kind, shift in self.members_:
-                t = self._forward_target(kind, y)
+            for m, (kind, shift) in enumerate(self.members_):
+                ym = y if rows[m] is None else y[rows[m]]
+                if m > 0 and rows[m] is not rows[0]:       # own subset: its own processed rows
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        xp = np.ascontiguousarray(self.pipeline_.transform(X[rows[m]]))
+                    xs = torch.tensor(xp, dtype=torch.float32, device=dev).unsqueeze(1)
+                t = self._forward_target(kind, ym)
                 mean, scale = float(t.mean()), max(float(t.std()), 1e-6)
                 z = torch.tensor((t - mean) / scale, dtype=torch.float32, device=dev).unsqueeze(1)
                 x_ = torch.cat([xs[..., shift:], xs[..., :shift]], dim=-1)
@@ -229,40 +333,52 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
                 self.norm_.append((mean, scale))
         return self
 
-    def _quantile_curves(self, X) -> np.ndarray:
-        """Averaged member quantile curves (M, 999) in original units."""
+    def _reduce(self, X, reduce) -> np.ndarray:
+        """``reduce`` applied on the GPU to every chunk's averaged member quantile curves
+        (m, 999) float64 in original units; the results are copied back and concatenated."""
         check_is_fitted(self, "caches_")
         X = self._encode_frame(X, fit=False)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             X_proc = self.pipeline_.transform(X)
         dev = self.device_
-        out = np.zeros((X_proc.shape[0], NUM_QUANTILES), dtype=np.float64)
+        parts = []
         with torch.inference_mode(), self._autocast():
             for s in range(0, X_proc.shape[0], self.query_chunk):
                 xq = torch.tensor(X_proc[s:s + self.query_chunk], dtype=torch.float32, device=dev).unsqueeze(1)
-                acc = 0.0
+                acc = None
                 for (kind, shift), cache, (mean, scale) in zip(self.members_, self.caches_, self.norm_):
                     x_ = torch.cat([xq[..., shift:], xq[..., :shift]], dim=-1)
-                    qz = self.model_.predict_from_cache(cache, x_)[:, 0].double().cpu().numpy()   # (m, 999)
-                    acc = acc + self._inverse_quantiles(kind, mean + scale * qz)
-                out[s:s + self.query_chunk] = acc / len(self.members_)
-        return out
+                    qz = self.model_.predict_from_cache(cache, x_)[:, 0].double()           # (m, 999)
+                    q = self._inverse_quantiles_torch(kind, qz.mul_(scale).add_(mean))
+                    acc = q if acc is None else acc.add_(q)
+                parts.append(reduce(acc.div_(len(self.members_))).cpu().numpy())
+        if not parts:
+            return reduce(torch.zeros((0, NUM_QUANTILES), dtype=torch.float64)).numpy()
+        return np.concatenate(parts)
+
+    def _quantile_curves(self, X) -> np.ndarray:
+        """Averaged member quantile curves (M, 999) in original units."""
+        return self._reduce(X, lambda q: q)
 
     def predict_quantiles(self, X, quantiles=None) -> np.ndarray:
         """Quantiles of the predictive distribution: (M, 999) at TAUS (tau = 0.001 ... 0.999), or
         (M, len(quantiles)) linearly interpolated at the given levels."""
-        q = self._quantile_curves(X)
         if quantiles is None:
-            return q
-        quantiles = np.asarray(quantiles, dtype=np.float64)
-        return np.stack([np.interp(quantiles, TAUS, row) for row in q])
+            return self._quantile_curves(X)
+        lo, hi, w = _interp_weights(quantiles)
+
+        def interp(q):
+            wt = torch.as_tensor(w, dtype=q.dtype, device=q.device)
+            a = q[:, torch.as_tensor(lo, device=q.device)]
+            b = q[:, torch.as_tensor(hi, device=q.device)]
+            return a + wt * (b - a)
+        return self._reduce(X, interp)
 
     def predict(self, X, output: str = "mean") -> np.ndarray:
         """Point predictions: the predictive mean (``output="mean"``) or median (``"median"``)."""
-        q = self._quantile_curves(X)
         if output == "mean":
-            return quantile_curve_mean(q)
+            return self._reduce(X, _quantile_curve_mean_torch)
         if output == "median":
-            return q[:, NUM_QUANTILES // 2]                              # tau = 0.5
+            return self._reduce(X, lambda q: q[:, NUM_QUANTILES // 2])      # tau = 0.5
         raise ValueError(f"output must be 'mean' or 'median', got {output!r}")
