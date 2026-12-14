@@ -84,6 +84,18 @@ class CrossAttention(nn.Module):
     def _len_temp_tau(self, n_ctx: int) -> Tensor:
         return self.len_temp_alpha * math.log(max(n_ctx, 2))
 
+    def forward_cached(self, query: Tensor, K: Tensor, V: Tensor) -> Tensor:
+        """forward() against keys/values projected once (stream_infer.build_kv_inplace):
+        query (B, Nq, D), K/V (B, H, Nc, d) -> (B, Nq, D). Inference only."""
+        residual = query
+        query = self.norm_q(query)
+        B, Nq, D = query.shape
+        Q = self.q_proj(query).view(B, Nq, self.n_heads, self.head_dim).transpose(1, 2)
+        if self.len_temp:
+            Q = Q * self._len_temp_tau(K.shape[2]).to(Q.dtype).view(1, -1, 1, 1)
+        out = stream_infer.attend_cached_kv(Q, K, V)
+        return residual + self.out_proj(out.transpose(1, 2).contiguous().view(B, Nq, D))
+
     def forward(self, query: Tensor, context: Tensor) -> Tensor:
         """query (B, Nq, D), context (B, Nc, D) -> (B, Nq, D)."""
         residual = query
