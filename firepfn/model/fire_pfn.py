@@ -393,7 +393,7 @@ class FirePFN(nn.Module):
         # memory (stream_infer.HostBuffer) when it does not fit on the GPU next to the working sets.
         buf = stream_infer.context_buffer((B, N, self.context_proj.in_features), x_bf.device)
 
-        def write(s, e, rows):
+        def write(s, e, rows, buf=buf):                                    # bound here: `del buf` below
             r = rows.float()
             if self.regression:
                 r += self.reg.label(y[:, s:e]) + self.reg.task.to(r.dtype)
@@ -424,7 +424,7 @@ class FirePFN(nn.Module):
                  "context_hidden": buf}
         if self.regression:
             cache["z_ctx"] = y.float()                                     # (B, N)
-        del buf
+        del write, buf                  # the cache dict holds the only reference to the buffer now
         self._attach_kv_cache(cache)
         return cache
 
