@@ -18,7 +18,8 @@ records how the NB-keyed modules are called, then one call of each such module p
 synthetic tensors of that size. Afterwards no fit with this precision autotunes anything.
 
 When it runs: the first fit of a process on a GPU without a shipped table (``FirePFNClassifier``
-calls ``ensure``). A warm-up fit (TabArena's dummy fit, ``firepfn.warmup()``) therefore takes the
+and ``FirePFNRegressor`` call ``ensure``; the two networks have different keys and are swept
+separately). A warm-up fit (TabArena's dummy fit, ``firepfn.warmup()``) therefore takes the
 cost, not the timed fits. With the machine's table (kernel_autotune.user_cache_dir) the result
 is kept: the sweep marks the table as covered and later processes only read it.
 
@@ -34,7 +35,7 @@ import warnings
 import numpy as np
 import torch
 
-_done: set = set()          # (device, precision) swept in this process
+_done: set = set()          # (device, precision, estimator kind) swept in this process
 _running = False
 TOKENS_PER_NB = 2048 * 32   # fused_norm_gate.layer_norm_gated_fwd: NB = cdiv(T, 2048 * 32)
 
@@ -63,24 +64,33 @@ def _nb_buckets(max_tokens: int) -> list[int]:
     return out
 
 
-def signature(precision: str) -> str:
+def _is_regressor(est) -> bool:
+    return type(est).__name__ == "FirePFNRegressor"
+
+
+def _done_key(est, device: str) -> tuple:
+    return (str(device), est.precision, "regressor" if _is_regressor(est) else "classifier")
+
+
+def signature(precision: str, regressor: bool = False) -> str:
     from firepfn.model import kernel_autotune as ka
+    extra = {"model": "regressor"} if regressor else {}   # classifier signature unchanged
     return ka.warmup_signature(kind="kernel_sweep", arch=ka._arch(), precision=precision,
                                build_rows=max_context_build_rows(),
-                               infer_seg_rows=os.environ.get("FIREPFN_INFER_SEG_ROWS"))
+                               infer_seg_rows=os.environ.get("FIREPFN_INFER_SEG_ROWS"), **extra)
 
 
 def needed(clf, device: str) -> bool:
-    """Whether ``ensure`` would sweep for this classifier's settings on ``device``."""
+    """Whether ``ensure`` would sweep for this estimator's settings on ``device``."""
     from firepfn.model import kernel_autotune as ka
-    if _running or not str(device).startswith("cuda") or (str(device), clf.precision) in _done:
+    if _running or not str(device).startswith("cuda") or _done_key(clf, device) in _done:
         return False
     mode = _mode()
     if mode == "off" or ka._MODE == "strict":
         return False
     if mode == "auto" and (ka.TABLE_DIR / f"{ka._arch()}.json").exists():
         return False
-    return not ka.warmup_covered(signature(clf.precision))
+    return not ka.warmup_covered(signature(clf.precision, _is_regressor(clf)))
 
 
 def ensure(clf, device: str) -> dict | None:
@@ -119,15 +129,21 @@ def sweep(clf, device: str) -> dict:
             warnings.simplefilter("ignore", UserWarning)
             rng = np.random.default_rng(0)
             X = rng.standard_normal((n_rows + n_query, 4), dtype=np.float32)
-            y = (X[:, 0] > 0).astype(np.int64)
+            regressor = _is_regressor(clf)
             est = sklearn.base.clone(clf).set_params(max_context_rows=None)
-            est.fit(X[:n_rows], y[:n_rows]).predict_proba(X[n_rows:])
+            if regressor:
+                y = X[:, 0] + 0.1 * rng.standard_normal(len(X))
+                est.fit(X[:n_rows], y[:n_rows]).predict(X[n_rows:])
+            else:
+                y = (X[:, 0] > 0).astype(np.int64)
+                est.fit(X[:n_rows], y[:n_rows]).predict_proba(X[n_rows:])
             for h in hooks:
                 h.remove()
             hooks = []
             # tokens per context row of a build: the small fit built one batch of all members
             from firepfn.classifier import _member_batch_rows
-            group = max(1, min(est.n_estimators, _member_batch_rows() // n_rows))
+            # the regressor builds one member's context at a time
+            group = 1 if regressor else max(1, min(est.n_estimators, _member_batch_rows() // n_rows))
             built = group * n_rows
             buckets = []
             for module, (args, kwargs) in calls.items():
@@ -150,7 +166,7 @@ def sweep(clf, device: str) -> dict:
         _running = False
         for h in hooks:
             h.remove()
-    _done.add((str(device), clf.precision))
-    ka.mark_warmup_covered(signature(clf.precision))
+    _done.add(_done_key(clf, device))
+    ka.mark_warmup_covered(signature(clf.precision, _is_regressor(clf)))
     return {**report, "nb_buckets": sorted(set(buckets) | {1}),
             "autotuned": ka.stats()["misses"] - misses, "seconds": time.perf_counter() - t0}

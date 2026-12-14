@@ -8,10 +8,12 @@ from firepfn.regressor import FirePFNRegressor  # noqa: E402
 __version__ = "0.0.4"
 
 
-def warmup(force: bool = False, **params) -> dict:
-    """``FirePFNClassifier(**params).warmup(force=force)``: load the weights and, on a GPU without
-    shipped kernel configurations, autotune every kernel key a fit can reach."""
-    return FirePFNClassifier(**params).warmup(force=force)
+def warmup(force: bool = False, regression: bool = False, **params) -> dict:
+    """``FirePFNClassifier(**params).warmup(force=force)`` (``FirePFNRegressor`` with
+    ``regression=True``): load the weights and, on a GPU without shipped kernel configurations,
+    autotune every kernel key a fit can reach."""
+    cls = FirePFNRegressor if regression else FirePFNClassifier
+    return cls(**params).warmup(force=force)
 
 
 __all__ = ["FirePFNClassifier", "FirePFNRegressor", "warmup", "__version__"]
