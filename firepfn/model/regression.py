@@ -30,7 +30,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from firepfn.model import stream_infer
+from firepfn.model import ctx_caps, stream_infer
 
 NUM_QUANTILES = 999
 # Soft-clip range of z for the label embedding: identity-like for |z| << 10.
@@ -100,7 +100,7 @@ class RegressionRetrieval(nn.Module):
         H, Dh = self.n_heads, self.head_dim
         q = self.q_proj(self.norm_q(query)).view(B, Nq, H, Dh).transpose(1, 2)
         if self.len_temp:
-            tau = self.len_temp_alpha * math.log(max(Nc, 2))
+            tau = self.len_temp_alpha * math.log(max(ctx_caps.cap_len(Nc, ctx_caps.len_temp_cap()), 2))
             q = q * tau.to(q.dtype).view(1, -1, 1, 1)
         z = z_ctx.float()
 
@@ -142,7 +142,7 @@ class RegressionRetrieval(nn.Module):
         Nc = Kr.shape[2]
         q = self.q_proj(self.norm_q(query)).view(B, Nq, self.n_heads, self.head_dim).transpose(1, 2)
         if self.len_temp:
-            tau = self.len_temp_alpha * math.log(max(Nc, 2))
+            tau = self.len_temp_alpha * math.log(max(ctx_caps.cap_len(Nc, ctx_caps.len_temp_cap()), 2))
             q = q * tau.to(q.dtype).view(1, -1, 1, 1)
         out = stream_infer.attend_cached_moments(q, Kr, z_ctx).mean(1)     # (B, Nq, 2)
         mean = out[..., :1]

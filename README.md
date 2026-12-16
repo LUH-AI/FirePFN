@@ -121,14 +121,13 @@ The weights are hosted at [huggingface.co/LUHAI/FirePFN](https://huggingface.co/
 cached by `huggingface_hub` after the first download. Pass `model_path=...` (or set
 `FIREPFN_MODEL_PATH`) to use a local checkpoint instead.
 
-Defaults (the protocol of the shipped `results/`, except the ensemble size: see
-[Evaluation](#evaluation)): at most 200 features (ANOVA F-score
-selection, scored on at most 20k stratified training rows: `feature_selection="f_classif_sub"`),
-at most 100,000 context rows per ensemble member (larger training sets are split into disjoint
-class-stratified parts of at most 100,000 rows, and each member is fitted on its own part:
-`max_context_rows=100_000`, `context_sampling="disjoint"`; `"shared"` gives all members one stratified
-random subset; `None` uses every row), two ensemble members, softmax temperature 1.0,
-bf16. More than 10 classes: `many_class_strategy="tree"` (default; a balanced class tree, fast), `"ecoc"`
+Defaults: at most 200 features (ANOVA F-score selection, scored on at most 20k stratified training
+rows: `feature_selection="f_classif_sub"`), every training row as context (`max_context_rows=None`;
+see [Long contexts](#long-contexts)), two ensemble members, softmax temperature 1.0, bf16. The
+shipped `results/` used a 100,000-row context cap instead and differ in the ensemble size (see
+[Evaluation](#evaluation)). With `max_context_rows=100_000`, larger training sets are split into
+disjoint class-stratified parts of at most 100,000 rows, and each member is fitted on its own part
+(`context_sampling="disjoint"`; `"shared"` gives all members one stratified random subset). More than 10 classes: `many_class_strategy="tree"` (default; a balanced class tree, fast), `"ecoc"`
 (error-correcting output codes: slightly more accurate, about 3x slower) or `"ovr"`. See `FirePFNClassifier`'s
 docstring for the options (ensembling, many-class strategies).
 
@@ -171,15 +170,30 @@ cross-attention output plus a local target mean and spread that an attention ove
 rows retrieves. It accepts numeric arrays and DataFrames: non-numeric columns are ordinal-encoded,
 and missing values are allowed.
 
-Defaults: at most 100 features (a random subset of wider tables), at most 100,000 context rows (a
-random subset; `max_context_rows=None` uses every row, with the streaming mode below above
-262,144 rows), bf16, and two ensemble members. The first member fits y. The second fits log(y)
+Defaults: at most 500 features (a random subset of wider tables), every training row as context
+(`max_context_rows=None`, see [Long contexts](#long-contexts); an int gives each member its own
+target-stratified subset of that many rows), bf16, and two ensemble members. The first member fits y. The second fits log(y)
 when all targets are positive and right-skewed (sample skewness >= 2, `log_skew`), and -y
 otherwise. The members' quantile curves are averaged.
 
+### Long contexts
+
+FirePFN was trained on contexts of at most 32,768 rows. Two parts of the network scale attention
+logits with log(n) of the context length n: the encoder's column summaries and the cross-attention
+head (for regression also the target retrieval). Far beyond the training range these temperatures
+over-sharpen and accuracy drops, below that of a 100,000-row subsample. The estimators therefore
+evaluate log(n) at min(n, cap) while still using every row: `encoder_temp_cap` (classifier 65,536,
+regressor 100,000) and `head_temp_cap` (200,000 for both); `None` removes a cap. Contexts below the
+caps are unaffected. With the caps, more context keeps helping: on the 51 BeyondArena core2k splits
+with more than 65,536 training rows, two members on every row lower the error by 1.7% on binary
+(17 datasets) and 0.7% on regression tasks (9 datasets; geometric means over datasets) compared
+with two members on disjoint 100,000-row parts; on the two multiclass datasets the log loss rises by
+1.7%. The cost is a fit time that grows linearly with the training set (2-4x on
+1M-row tables); `max_context_rows=100_000` keeps the old, cheaper behaviour.
+
 ### Very large training sets
 
-With `max_context_rows=None`, FirePFN uses every training row as context. Above 262,144 context
+With `max_context_rows=None` (the default), FirePFN uses every training row as context. Above 262,144 context
 rows it switches to a memory-bounded streaming mode. The model processes the rows in chunks, and the
 predictions are the same as without streaming up to float summation order. Its GPU memory then grows
 with a single buffer of 4 KiB per context row: one ensemble member, at 20 features, reaches about
@@ -203,6 +217,7 @@ Environment variables:
 | `FIREPFN_STREAM_OFFLOAD_PIN` | `1` | `0`: keep the host buffer pageable (slower copies) |
 | `FIREPFN_STREAM_OFFLOAD_PIN_CHUNK_GB` | `256` | page-lock the host buffer in pieces of at most this size (CUDA rejects one piece above 512 GiB) |
 | `FIREPFN_GPU_CAP_GB` | unset | act as if the GPU had this much memory (e.g. to test smaller cards) |
+| `FIREPFN_ENC_LOGSCALE_CAP`, `FIREPFN_LEN_TEMP_CAP` | unset | temperature caps for code that calls the network directly; the estimators' `encoder_temp_cap` / `head_temp_cap` take precedence |
 
 ## Training
 
@@ -255,10 +270,11 @@ pip install --pre "FirePFN[eval]"
 python -m firepfn.eval.tabarena prefetch          # needs internet; fills the OpenML cache
 python -m firepfn.eval.tabarena run --output my_results/tabarena.csv
 #   defaults = protocol of the shipped results/ (te500 + ID guard, f_classif_sub, 100k context
-#   cap, T=1.0); --no-target-encode / --no-id-guard switch the encoding steps off
+#   cap without temperature caps, T=1.0); --no-target-encode / --no-id-guard switch the encoding
+#   steps off; --set max_context_rows=null runs the uncapped default context
 
 # fit + predict time and peak GPU memory vs. context rows (paper: 20 / 200 / 500 features);
-# runs without the 100k context cap, i.e. on the full context
+# runs on the full context (no context cap, the estimators' temperature caps)
 python -m firepfn.eval.runtime --n-features 20 --output my_results/runtime_f20.csv
 
 # leaderboard (CSV + LaTeX) and plots; your rows replace the shipped FirePFN rows of the same name

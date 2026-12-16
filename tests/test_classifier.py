@@ -59,6 +59,35 @@ def test_predict_before_fit_raises():
         FirePFNClassifier().predict_proba(np.zeros((2, 3)))
 
 
+def test_long_context_defaults_and_clone():
+    params = FirePFNClassifier().get_params()
+    assert params["max_context_rows"] is None
+    assert params["encoder_temp_cap"] == 65_536 and params["head_temp_cap"] == 200_000
+    params = clone(FirePFNClassifier(encoder_temp_cap=None, head_temp_cap=1000)).get_params()
+    assert params["encoder_temp_cap"] is None and params["head_temp_cap"] == 1000
+
+
+def test_ctx_caps_use_overrides_environment(monkeypatch):
+    from firepfn.model import ctx_caps
+
+    monkeypatch.setenv("FIREPFN_ENC_LOGSCALE_CAP", "1000")
+    monkeypatch.delenv("FIREPFN_LEN_TEMP_CAP", raising=False)
+    assert ctx_caps.enc_logscale_cap() == 1000 and ctx_caps.len_temp_cap() is None
+    with ctx_caps.use(5000, 7000):
+        assert (ctx_caps.enc_logscale_cap(), ctx_caps.len_temp_cap()) == (5000, 7000)
+        with ctx_caps.use(None, None):                      # an explicit None beats the environment
+            assert (ctx_caps.enc_logscale_cap(), ctx_caps.len_temp_cap()) == (None, None)
+        assert ctx_caps.enc_logscale_cap() == 5000
+    assert ctx_caps.enc_logscale_cap() == 1000
+    assert ctx_caps.cap_len(10**6, 5000) == 5000 and ctx_caps.cap_len(300, 5000) == 300
+    assert ctx_caps.cap_len(10**6, None) == 10**6
+    assert ctx_caps.cap_len(torch.tensor([10, 10**6]), 5000).tolist() == [10, 5000]
+    for bad in (1, 2.5, True, -3):
+        with pytest.raises(ValueError):
+            with ctx_caps.use(bad, None):
+                pass
+
+
 # --------------------------------------------------------------------------------------------- #
 #  GPU: the released model
 # --------------------------------------------------------------------------------------------- #
@@ -180,6 +209,24 @@ def test_max_context_rows_disjoint_members(model_path):
                                context_sampling="shared").fit(X, y)
     assert shared.members_ is None
     _check_proba(shared.predict_proba(X[:50]), 50, 3)
+
+
+@gpu
+def test_temperature_caps_reach_the_model(model_path):
+    """Caps at or above the context size change nothing; small caps change the predictions (fit
+    and predict both run under the estimator's caps)."""
+    X, y = _blobs(3, n=900)
+    Xq = X[:100] + 0.5
+
+    def proba(enc, head):
+        clf = FirePFNClassifier(model_path=model_path, n_estimators=1, encoder_temp_cap=enc,
+                                head_temp_cap=head, random_state=0).fit(X, y)
+        return clf.predict_proba(Xq)
+
+    base = proba(None, None)
+    np.testing.assert_allclose(proba(10**6, 10**6), base, atol=1e-3)
+    assert np.abs(proba(16, None) - base).max() > 1e-3                 # encoder temperature
+    assert np.abs(proba(None, 16) - base).max() > 1e-3                 # head temperature
 
 
 def test_disjoint_parts():

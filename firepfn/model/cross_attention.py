@@ -82,7 +82,8 @@ class CrossAttention(nn.Module):
         self.norm_kv = nn.LayerNorm(dim)
 
     def _len_temp_tau(self, n_ctx: int) -> Tensor:
-        return self.len_temp_alpha * math.log(max(n_ctx, 2))
+        from firepfn.model import ctx_caps
+        return self.len_temp_alpha * math.log(max(ctx_caps.cap_len(n_ctx, ctx_caps.len_temp_cap()), 2))
 
     def forward_cached(self, query: Tensor, K: Tensor, V: Tensor) -> Tensor:
         """forward() against keys/values projected once (stream_infer.build_kv_inplace):

@@ -39,6 +39,14 @@ def test_predict_before_fit_raises():
         FirePFNRegressor().predict(np.zeros((2, 3)))
 
 
+def test_long_context_defaults_and_clone():
+    params = FirePFNRegressor().get_params()
+    assert params["max_context_rows"] is None
+    assert params["encoder_temp_cap"] == 100_000 and params["head_temp_cap"] == 200_000
+    params = clone(FirePFNRegressor(encoder_temp_cap=4096, head_temp_cap=None)).get_params()
+    assert params["encoder_temp_cap"] == 4096 and params["head_temp_cap"] is None
+
+
 def test_default_regressor_path(monkeypatch, tmp_path):
     ckpt = tmp_path / "local.ckpt"
     monkeypatch.setenv("FIREPFN_REGRESSOR_MODEL_PATH", str(ckpt))
@@ -81,6 +89,21 @@ def model_path():
         return loading.default_regressor_path()
     except Exception as e:  # no internet / Hub unreachable / not uploaded yet
         pytest.skip(f"FirePFN regression checkpoint not available: {e}")
+
+
+@gpu
+def test_temperature_caps_reach_the_model(model_path):
+    X, y = make_friedman1(n_samples=900, random_state=0)
+    Xq = X[:100]
+
+    def pred(enc, head):
+        return FirePFNRegressor(model_path=model_path, n_estimators=1, encoder_temp_cap=enc,
+                                head_temp_cap=head).fit(X, y).predict(Xq)
+
+    base = pred(None, None)
+    np.testing.assert_allclose(pred(10**6, 10**6), base, rtol=1e-3, atol=1e-3 * np.std(y))
+    assert np.abs(pred(16, None) - base).max() > 1e-3 * np.std(y)      # encoder temperature
+    assert np.abs(pred(None, 16) - base).max() > 1e-3 * np.std(y)      # cross-attention + retrieval
 
 
 @gpu

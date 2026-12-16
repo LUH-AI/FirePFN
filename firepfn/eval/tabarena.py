@@ -374,7 +374,11 @@ def main(argv=None):
     kwargs = {"model_path": args.model_path, "n_estimators": args.n_estimators,
               "target_encode_min_levels": (None if args.no_target_encode
                                            else args.target_encode_min_levels),
-              "id_guard": not args.no_id_guard}
+              "id_guard": not args.no_id_guard,
+              # protocol of the shipped results/: 100k-row context cap, no log(n) temperature caps
+              # (--set max_context_rows=null --set encoder_temp_cap=65536 --set head_temp_cap=200000
+              # gives the estimator's current defaults)
+              "max_context_rows": 100_000, "encoder_temp_cap": None, "head_temp_cap": None}
     for kv in args.set:
         k, _, v = kv.partition("=")
         kwargs[k] = json.loads(v)

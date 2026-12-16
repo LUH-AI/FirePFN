@@ -213,6 +213,8 @@ def _prep(src, src_strides, M, N1, N2, out, out_strides, H, d, rope=None, mode=0
 
 
 def _scale_table(w, key_len, n_tables, device):
+    from firepfn.model import ctx_caps
+    key_len = ctx_caps.cap_len(key_len, ctx_caps.enc_logscale_cap())
     hs = w["head_scale"]
     if isinstance(key_len, torch.Tensor):
         n = key_len.reshape(-1).float().clamp(min=1.0).log()

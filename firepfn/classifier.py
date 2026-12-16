@@ -119,17 +119,25 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         classifier on all rows (firepfn.many_class). "error" raises instead.
     many_class_kwargs : dict or None
         Options for ClassDecomposition ("ecoc", "ovr"), e.g. {"n_columns": 12} for "ecoc".
-    max_context_rows : int or None, default=100_000
-        Context rows per ensemble member. Larger training sets are subsampled as
-        ``context_sampling`` says. FirePFN was trained on contexts of up to 32,768 rows; beyond
-        ~100k rows more context no longer pays for its cost. None uses every training row (linear
-        cost, runs to millions of rows on one GPU).
+    max_context_rows : int or None, default=None
+        Context rows per ensemble member. None uses every training row (linear cost, runs to
+        millions of rows on one GPU; above 262,144 rows in the memory-bounded streaming mode). With
+        the temperature caps below, more context keeps helping far beyond the 32,768 rows FirePFN
+        was trained on. An int subsamples larger training sets as ``context_sampling`` says
+        (cheaper: fit cost grows linearly with the context).
     context_sampling : {"disjoint", "shared"}, default="disjoint"
-        How a training set of more than ``max_context_rows`` rows is subsampled. "disjoint": it is
+        Only with an int ``max_context_rows``: how a larger training set is subsampled. "disjoint": it is
         split into ceil(n_rows / max_context_rows) disjoint class-stratified parts (seeded by
         ``random_state``) and member j is fitted on part j (parts are reused, with new shifts, when
         there are more members than parts); every member has its own preprocessing. "shared": one
         stratified random subset of ``max_context_rows`` rows for all members.
+    encoder_temp_cap : int or None, default=65_536
+        Context length n at which the encoder's log(n) attention temperature (the column summaries'
+        LogScale) stops growing: log(min(n, cap)). Without a cap the temperature over-sharpens on
+        contexts far beyond the training range and accuracy degrades (firepfn.model.ctx_caps).
+        Only contexts of more than ``encoder_temp_cap`` rows are affected; None = no cap.
+    head_temp_cap : int or None, default=200_000
+        The same for the cross-attention head's length temperature; None = no cap.
     precision : {"bf16", "fp16", "fp32"}, default="bf16"
         Autocast precision on GPU.
     device : str or None
@@ -149,8 +157,10 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         row_shift: bool = True,
         many_class_strategy: str = "tree",
         many_class_kwargs: Optional[dict] = None,
-        max_context_rows: Optional[int] = 100_000,
+        max_context_rows: Optional[int] = None,
         context_sampling: str = "disjoint",
+        encoder_temp_cap: Optional[int] = 65_536,
+        head_temp_cap: Optional[int] = 200_000,
         precision: str = "bf16",
         device: Optional[str] = None,
         random_state: int = 42,
@@ -167,6 +177,8 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         self.many_class_kwargs = many_class_kwargs
         self.max_context_rows = max_context_rows
         self.context_sampling = context_sampling
+        self.encoder_temp_cap = encoder_temp_cap
+        self.head_temp_cap = head_temp_cap
         self.precision = precision
         self.device = device
         self.random_state = random_state
@@ -192,6 +204,11 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         if _model_cache[key][0].regression:
             raise ValueError(f"{path} is a regression checkpoint; use FirePFNRegressor")
         return _model_cache[key]
+
+    def _temp_caps(self):
+        """The log(n) temperature caps active during fit / predict (firepfn.model.ctx_caps)."""
+        from firepfn.model import ctx_caps
+        return ctx_caps.use(self.encoder_temp_cap, self.head_temp_cap)
 
     def _autocast(self):
         dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(self.precision)
@@ -231,6 +248,10 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
     # ------------------------------------------------------------------ #
 
     def fit(self, X, y):
+        with self._temp_caps():
+            return self._fit(X, y)
+
+    def _fit(self, X, y):
         if self.context_sampling not in ("disjoint", "shared"):
             raise ValueError(f"context_sampling must be 'disjoint' or 'shared', got {self.context_sampling!r}")
         self.members_ = None
@@ -424,6 +445,10 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
 
     def predict_proba(self, X) -> np.ndarray:
         check_is_fitted(self)
+        with self._temp_caps():
+            return self._predict_proba(X)
+
+    def _predict_proba(self, X) -> np.ndarray:
         X_num = np.asarray(X, dtype=np.float32)
         if getattr(self, "members_", None):
             return self._members_proba(X_num)
