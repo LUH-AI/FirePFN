@@ -67,6 +67,7 @@ _MAX_SDPA_BATCH = 65_535
 from firepfn.model.triton_rmsnorm import rms_norm as _rms_norm  # noqa: E402  (F.rms_norm; fused when no grad)
 from firepfn.model.triton_rope import apply_rope as _fused_rope  # noqa: E402  (None if not applicable)
 from firepfn.model.triton_rope import gated_log_scale as _fused_gate, gate_enabled as _gate_on  # noqa: E402
+from firepfn.model import ctx_caps as _ctx_caps  # noqa: E402
 from firepfn.model import kumo_lean as _lean  # noqa: E402  (low-traffic no-grad blocks; FIREPFN_LEAN_KUMO=0 disables)
 from firepfn.model.triton_kumo_block import block_tail as _fused_block_tail  # noqa: E402  (None if not applicable)
 
@@ -108,6 +109,7 @@ class LogScale(nn.Module):
         self.head_scale = _no_wd(nn.Parameter(torch.rand(num_heads)))
 
     def forward(self, q: Tensor, key_len: Union[int, Tensor]) -> Tensor:
+        key_len = _ctx_caps.cap_len(key_len, _ctx_caps.enc_logscale_cap())
         if isinstance(key_len, Tensor):
             log_n = key_len.float().clamp(min=1.0).log().to(q.dtype)
         else:

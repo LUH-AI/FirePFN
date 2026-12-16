@@ -16,8 +16,11 @@ every query row (firepfn.model.regression). The inference recipe follows LightPF
   y; member 1 fits log(y) when min(y) > 0 and the training targets' sample skewness is
   >= ``log_skew`` (default 2), otherwise -y. Further members repeat that pair with other feature
   shifts.
-* Training sets above ``max_context_rows`` are subsampled per member (``context_sampling``):
-  "stratified" (default) gives every member its own subset with the same share of each of 20
+* Every training row is context by default (``max_context_rows=None``); the encoder's and the
+  heads' log(n) attention temperatures are capped (``encoder_temp_cap``, ``head_temp_cap``) so that
+  contexts far beyond the training range do not over-sharpen them. With an int
+  ``max_context_rows``, larger training sets are subsampled per member (``context_sampling``):
+  "stratified" gives every member its own subset with the same share of each of 20
   target-quantile strata, the members' subsets rotated through the strata so they overlap as little
   as possible; "random" uses one shared uniform subset.
 * Every member encodes its context once in ``fit``; ``predict*`` maps each member's quantiles back
@@ -124,13 +127,22 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
     feature_selection : str, default="random"
         See firepfn.preprocessing.make_preprocessing_pipeline (only the unsupervised choices
         "random" and "none" apply to regression).
-    max_context_rows : int or None, default=100_000
-        Each member fits on at most this many training rows (subsets seeded by ``random_state``).
-        None uses every training row.
+    max_context_rows : int or None, default=None
+        None uses every training row as context (linear cost; above 262,144 rows in the
+        memory-bounded streaming mode). An int fits each member on at most this many training rows
+        (subsets seeded by ``random_state``; cheaper, but less accurate on large training sets).
     context_sampling : {"stratified", "random"}, default="stratified"
-        How the subsets above ``max_context_rows`` are drawn: "stratified" = one subset per member,
+        Only with an int ``max_context_rows``: how the subsets are drawn: "stratified" = one subset per member,
         stratified on target quantiles (never worse and slightly better than "random" in the 2026-12
         TabArena/BeyondArena Lite ablation); "random" = one uniform subset shared by all members.
+    encoder_temp_cap : int or None, default=100_000
+        Context length n at which the encoder's log(n) attention temperature (the column summaries'
+        LogScale) stops growing: log(min(n, cap)). Without a cap the temperature over-sharpens on
+        contexts far beyond the training range and accuracy degrades (firepfn.model.ctx_caps).
+        Only contexts of more than ``encoder_temp_cap`` rows are affected; None = no cap.
+    head_temp_cap : int or None, default=200_000
+        The same for the length temperatures of the cross-attention and of the target retrieval;
+        None = no cap.
     query_chunk : int, default=8192
         Query rows per forward pass.
     precision : {"bf16", "fp16", "fp32"}, default="bf16"
@@ -147,8 +159,10 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         log_skew: Optional[float] = 2.0,
         max_features: int = 500,
         feature_selection: str = "random",
-        max_context_rows: Optional[int] = 100_000,
+        max_context_rows: Optional[int] = None,
         context_sampling: str = "stratified",
+        encoder_temp_cap: Optional[int] = 100_000,
+        head_temp_cap: Optional[int] = 200_000,
         query_chunk: int = 8192,
         precision: str = "bf16",
         device: Optional[str] = None,
@@ -161,6 +175,8 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         self.feature_selection = feature_selection
         self.max_context_rows = max_context_rows
         self.context_sampling = context_sampling
+        self.encoder_temp_cap = encoder_temp_cap
+        self.head_temp_cap = head_temp_cap
         self.query_chunk = query_chunk
         self.precision = precision
         self.device = device
@@ -267,7 +283,16 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
     #  fit / predict
     # ------------------------------------------------------------------ #
 
+    def _temp_caps(self):
+        """The log(n) temperature caps active during fit / predict (firepfn.model.ctx_caps)."""
+        from firepfn.model import ctx_caps
+        return ctx_caps.use(self.encoder_temp_cap, self.head_temp_cap)
+
     def fit(self, X, y):
+        with self._temp_caps():
+            return self._fit(X, y)
+
+    def _fit(self, X, y):
         self.device_ = self._resolve_device()
         self.model_, self.config_ = self._load_model(self.device_)
         if str(self.device_).startswith("cuda"):
@@ -337,6 +362,10 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         """``reduce`` applied on the GPU to every chunk's averaged member quantile curves
         (m, 999) float64 in original units; the results are copied back and concatenated."""
         check_is_fitted(self, "caches_")
+        with self._temp_caps():
+            return self._reduce_capped(X, reduce)
+
+    def _reduce_capped(self, X, reduce) -> np.ndarray:
         X = self._encode_frame(X, fit=False)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

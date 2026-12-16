@@ -169,8 +169,9 @@ def main(argv=None):
                     help="per-size process timeout, warmup included")
     args = ap.parse_args(argv)
 
-    # The full training set as context (no 100k-row cap): the grid measures how FirePFN scales
-    # with the context size. --set max_context_rows=100000 gives the capped default instead.
+    # The full training set as context (the estimators' default since 2026-12; set explicitly so
+    # the grid always measures how FirePFN scales with the context size). --set
+    # max_context_rows=100000 gives a 100k-row context cap instead.
     kwargs = {"model_path": args.model_path, "max_context_rows": None}
     for kv in args.set:
         k, _, v = kv.partition("=")
