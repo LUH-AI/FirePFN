@@ -31,7 +31,7 @@ HF_FILENAME = "fire-pfn.ckpt"
 HF_REVISION = "30bb0e95b0b1eb19ba7b746b0951c6f0933be7b6"  # Hub commit of the release upload
 # Released regression weights (FirePFNRegressor), same Hub repo.
 HF_REGRESSOR_FILENAME = "fire-pfn-regressor.ckpt"
-HF_REGRESSOR_REVISION = None  # TODO: pin to the Hub commit of the regressor upload
+HF_REGRESSOR_REVISION = "54d50e3b7b3ac57cd9f4931b6035444342b37f7b"  # Hub commit of the regressor upload
 
 
 def default_model_path() -> str:
