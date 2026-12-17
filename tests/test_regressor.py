@@ -55,9 +55,10 @@ def test_default_regressor_path(monkeypatch, tmp_path):
     calls = []
     monkeypatch.delenv("FIREPFN_REGRESSOR_MODEL_PATH")
     monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(
-        hf_hub_download=lambda repo_id, filename, revision: calls.append((repo_id, filename)) or "/c/r.ckpt"))
+        hf_hub_download=lambda repo_id, filename, revision: calls.append((repo_id, filename, revision)) or "/c/r.ckpt"))
     assert loading.default_regressor_path() == "/c/r.ckpt"
-    assert calls == [("LUHAI/FirePFN", loading.HF_REGRESSOR_FILENAME)]
+    assert calls == [("LUHAI/FirePFN", "fire-pfn-regressor.ckpt", loading.HF_REGRESSOR_REVISION)]
+    assert loading.HF_REGRESSOR_REVISION, "the regressor download should be pinned to a Hub commit"
 
 
 def test_quantile_curve_mean():

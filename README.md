@@ -76,14 +76,15 @@ Building mamba-ssm from source takes a while. A prebuilt wheel from the
 [mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
 and CUDA versions is faster: `pip install <wheel-url>` before step 4.
 
-**Model weights.** The checkpoint is hosted at
-[huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` downloads
-it on first use and caches it (`~/.cache/huggingface`, or `$HF_HOME`). On machines without
-internet access, download `fire-pfn.ckpt` beforehand and pass `model_path="fire-pfn.ckpt"` or set
-`FIREPFN_MODEL_PATH`:
+**Model weights.** The checkpoints are hosted at
+[huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` and
+`FirePFNRegressor()` download theirs on first use and cache it (`~/.cache/huggingface`, or
+`$HF_HOME`). On machines without internet access, download `fire-pfn.ckpt` (classifier) and
+`fire-pfn-regressor.ckpt` (regressor) beforehand and pass `model_path=...` or set
+`FIREPFN_MODEL_PATH` / `FIREPFN_REGRESSOR_MODEL_PATH`:
 
 ```bash
-huggingface-cli download LUHAI/FirePFN fire-pfn.ckpt --local-dir .
+huggingface-cli download LUHAI/FirePFN fire-pfn.ckpt fire-pfn-regressor.ckpt --local-dir .
 ```
 
 **Check the install:**
