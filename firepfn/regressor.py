@@ -119,7 +119,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         Ensemble members (see the module docstring). 1 = raw target only.
     log_skew : float or None, default=2.0
         Skewness threshold for the log-target member; None always uses -y.
-    max_features : int, default=500
+    max_features : int, default=200
         Feature budget: wider tables are reduced to this many columns by ``feature_selection``;
         also the reference of the feature-count scaling. The model was trained on <= 100 features,
         but keeping more columns helps on wide tables (500 vs 100: never worse, up to -20% RMSE on
@@ -157,7 +157,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         model_path: Optional[str] = None,
         n_estimators: int = 2,
         log_skew: Optional[float] = 2.0,
-        max_features: int = 500,
+        max_features: int = 200,
         feature_selection: str = "random",
         max_context_rows: Optional[int] = None,
         context_sampling: str = "stratified",
