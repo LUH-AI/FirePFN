@@ -5,7 +5,7 @@
 from firepfn.classifier import FirePFNClassifier  # noqa: E402
 from firepfn.regressor import FirePFNRegressor  # noqa: E402
 
-__version__ = "0.0.4"
+__version__ = "0.0.5"
 
 
 def warmup(force: bool = False, regression: bool = False, **params) -> dict:
