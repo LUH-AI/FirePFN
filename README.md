@@ -79,9 +79,11 @@ and CUDA versions is faster: `pip install <wheel-url>` before step 4.
 
 **Regression on a Mac.** `FirePFNRegressor` uses Apple's GPU (`device="mps"`) when there is no CUDA
 device, and the CPU otherwise. The Mamba-3 scan then runs in plain PyTorch
-(`firepfn/model/mamba3_torch.py`) instead of the Triton kernel. Use PyTorch 2.13 or newer: its
-attention on MPS is faster and needs about half the memory. This suits small and medium tables: on an
-M4 Pro, `fit` on 10,000 rows x 20 columns takes about 6 s. `FirePFNClassifier` still needs CUDA,
+(`firepfn/model/mamba3_torch.py`) instead of the Triton kernel. Any PyTorch from
+2.9.1 on works, but 2.13 or newer is recommended: it is faster, fits wider tables into memory, and
+older versions can return wrong results on M1 chips
+([pytorch#188438](https://github.com/pytorch/pytorch/issues/188438)). This suits small and medium
+tables: on an M4 Pro, `fit` on 10,000 rows x 20 columns takes about 5 s. `FirePFNClassifier` still needs CUDA,
 because its Gated DeltaNet block has no such version.
 
 **Model weights.** The checkpoints are hosted at
