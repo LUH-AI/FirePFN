@@ -31,8 +31,22 @@ import torch
 import torch.nn.functional as F
 from einops import repeat
 
+from firepfn.device import default_device
 
-def infer_segment_rows() -> int:
+
+def _device_type(device=None) -> str:
+    """Type of the device the model runs on; None: the one the estimators pick by default."""
+    if device is not None:
+        return torch.device(device).type
+    return default_device()
+
+
+def _default(cuda: int, other: int, device=None) -> int:
+    """Budgets sized for data-center GPUs, and for the shared memory of a Mac or CPU machine."""
+    return cuda if _device_type(device) == "cuda" else other
+
+
+def infer_segment_rows(device=None) -> int:
     """Sequence-segment length for memory-bounded inference over very long contexts.
 
     Without gradients, the backbone mixers (Hydra2, GatedDeltaNetBranch, RowLinearAttentionBranch)
@@ -41,22 +55,22 @@ def infer_segment_rows() -> int:
     one segment instead of growing with the context. Override with FIREPFN_INFER_SEG_ROWS; 0
     disables.
     """
-    return int(os.environ.get("FIREPFN_INFER_SEG_ROWS", 262144))
+    return int(os.environ.get("FIREPFN_INFER_SEG_ROWS", _default(262144, 16384, device)))
 
 
-def use_segmented_inference(seqlen: int) -> bool:
-    seg = infer_segment_rows()
+def use_segmented_inference(seqlen: int, device=None) -> bool:
+    seg = infer_segment_rows(device)
     return seg > 0 and seqlen > seg and not torch.is_grad_enabled()
 
 
-def stream_ctx_rows() -> int:
+def stream_ctx_rows(device=None) -> int:
     """Contexts longer than this are encoded by the streaming path; 0 disables it."""
-    return int(os.environ.get("FIREPFN_STREAM_CTX_ROWS", 262144))
+    return int(os.environ.get("FIREPFN_STREAM_CTX_ROWS", _default(262144, 16384, device)))
 
 
-def stream_chunk_elems() -> int:
+def stream_chunk_elems(device=None) -> int:
     """Element budget of one encoder row chunk's (B, n, K + C, D) token tensor."""
-    return int(os.environ.get("FIREPFN_STREAM_CHUNK_ELEMS", 2**30))
+    return int(os.environ.get("FIREPFN_STREAM_CHUNK_ELEMS", _default(2**30, 2**25, device)))
 
 
 def stream_summary_rows():
@@ -116,7 +130,7 @@ def _note_path(**flags):
         _PATH_STATS[k] = (_PATH_STATS[k] or v) if isinstance(v, bool) else v
 
 
-def token_buffer_fits(nbytes: int) -> bool:
+def token_buffer_fits(nbytes: int, device=None) -> bool:
     """Whether the streaming context path can afford the encoder's full token buffer (nbytes)
     instead of recomputing it per summary pass. FIREPFN_STREAM_TOKEN_BUDGET_GB sets the budget
     explicitly (0 = always recompute); otherwise it is the memory still free for this process --
@@ -125,13 +139,7 @@ def token_buffer_fits(nbytes: int) -> bool:
     v = os.environ.get("FIREPFN_STREAM_TOKEN_BUDGET_GB")
     if v is not None and v != "":
         return nbytes <= float(v) * 2**30
-    allocated = torch.cuda.memory_allocated()
-    free_dev, _ = torch.cuda.mem_get_info()
-    free = free_dev + torch.cuda.memory_reserved() - allocated
-    cap = os.environ.get("FIREPFN_GPU_CAP_GB")
-    if cap:
-        free = min(free, float(cap) * 2**30 - allocated)
-    return nbytes * 1.1 + 12 * 2**30 <= free
+    return nbytes * 1.1 + _default(12, 6, device) * 2**30 <= _free_gpu_bytes(device)
 
 
 def offload_mode() -> str:
@@ -147,10 +155,17 @@ def offload_margin_bytes() -> int:
     return int(float(os.environ.get("FIREPFN_STREAM_OFFLOAD_MARGIN_GB", 40)) * 2**30)
 
 
-def _free_gpu_bytes() -> int:
-    allocated = torch.cuda.memory_allocated()
-    free_dev, _ = torch.cuda.mem_get_info()
-    free = free_dev + torch.cuda.memory_reserved() - allocated
+def _free_gpu_bytes(device=None) -> int:
+    kind = _device_type(device)
+    if kind == "cuda":
+        allocated = torch.cuda.memory_allocated()
+        free_dev, _ = torch.cuda.mem_get_info()
+        free = free_dev + torch.cuda.memory_reserved() - allocated
+    elif kind == "mps":
+        allocated = torch.mps.current_allocated_memory()
+        free = torch.mps.recommended_max_memory() - allocated
+    else:  # CPU: always take the bounded path
+        return 0
     cap = os.environ.get("FIREPFN_GPU_CAP_GB")
     if cap:
         free = min(free, int(float(cap) * 2**30) - allocated)
@@ -458,7 +473,7 @@ def gdn_stream(m, src, buf, seg):
         for s in starts:
             e = min(L, s + seg)
             fw_state_at[s] = _clone_state(st.state)
-            o = m.gdn(src(s, e), past_key_values=st, use_cache=True)[0]
+            o = m.run_gdn(src(s, e), past_key_values=st, use_cache=True)[0]
             fw_last[s] = o[:, -1:].clone()
             del o
         del st
@@ -469,11 +484,11 @@ def gdn_stream(m, src, buf, seg):
             u = src(s, e)                              # GDN reads only rows [s, e)
             fst = _SegmentState()
             fst.state = fw_state_at.pop(s)
-            of = m.gdn(u, past_key_values=fst, use_cache=True)[0]
+            of = m.run_gdn(u, past_key_values=fst, use_cache=True)[0]
             prev = fw_last[s - seg] if s > 0 else torch.zeros_like(of[:, :1])
             out = torch.cat([prev, of[:, :-1]], dim=1)
             del of, fst
-            ob = torch.flip(m.gdn(torch.flip(u, dims=(1,)), past_key_values=bw, use_cache=True)[0], dims=(1,))
+            ob = torch.flip(m.run_gdn(torch.flip(u, dims=(1,)), past_key_values=bw, use_cache=True)[0], dims=(1,))
             nxt = bw_next if bw_next is not None else torch.zeros_like(ob[:, :1])
             out += torch.cat([ob[:, 1:], nxt], dim=1)
             bw_next = ob[:, :1].clone()
@@ -488,13 +503,13 @@ def gdn_stream(m, src, buf, seg):
 #  Cross-attention over a long context (predict)
 # ---------------------------------------------------------------------- #
 
-def use_streamed_cross_attn(n_ctx: int) -> bool:
-    thr = stream_ctx_rows()
+def use_streamed_cross_attn(n_ctx: int, device=None) -> bool:
+    thr = stream_ctx_rows(device)
     return thr > 0 and n_ctx > thr and not torch.is_grad_enabled()
 
 
 @torch.no_grad()
-def cross_attn_streamed(q, context, norm_kv, k_proj, v_proj, key_rows=65536, max_score_elems=2**28,
+def cross_attn_streamed(q, context, norm_kv, k_proj, v_proj, key_rows=65536, max_score_elems=None,
                         values=None):
     """softmax(q K^T / sqrt(d)) V with K, V = k_proj/v_proj(norm_kv(context)) built one key chunk
     at a time (exact; online softmax in fp32). The unchunked path materializes norm_kv(context)
@@ -503,6 +518,8 @@ def cross_attn_streamed(q, context, norm_kv, k_proj, v_proj, key_rows=65536, max
     values: optional callable (start, end) -> (B, H, end - start, dv) giving the values of those
     context rows instead of v_proj (the regression head's moment retrieval).
     Returns (B, H, Nq, dv) in q's dtype (dv = d with v_proj)."""
+    if max_score_elems is None:
+        max_score_elems = _default(2**28, 2**25, q.device)
     B, H, Nq, d = q.shape
     Nc = context.shape[1]
     qf = q.float() * (d ** -0.5)

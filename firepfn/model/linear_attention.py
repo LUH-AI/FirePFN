@@ -133,8 +133,8 @@ class RowLinearAttentionBranch(nn.Module):
         """x: (B, L, D) -> (B, L, D)"""
         B, L, D = x.shape
         H, Hd = self.n_heads, self.head_dim
-        if use_segmented_inference(L):
-            return self._forward_segmented(x, infer_segment_rows())
+        if use_segmented_inference(L, x.device):
+            return self._forward_segmented(x, infer_segment_rows(x.device))
 
         Q = self._phi(self.q_proj(x).view(B, L, H, Hd).transpose(1, 2))  # (B, H, L, Hd)
         K = self._phi(self.k_proj(x).view(B, L, H, Hd).transpose(1, 2))

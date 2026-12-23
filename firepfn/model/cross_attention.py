@@ -104,7 +104,7 @@ class CrossAttention(nn.Module):
         B, Nq, D = query.shape
         Nc = context.shape[1]
 
-        if not self.training and stream_infer.use_streamed_cross_attn(Nc):
+        if not self.training and stream_infer.use_streamed_cross_attn(Nc, query.device):
             # Very long context: norm_kv + K/V projections one key chunk at a time (exact).
             Q = self.q_proj(query).view(B, Nq, self.n_heads, self.head_dim).transpose(1, 2)
             if self.len_temp:

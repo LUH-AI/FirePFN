@@ -29,7 +29,8 @@ every query row (firepfn.model.regression). The inference recipe follows LightPF
 * ``predict`` returns the mean of the averaged predictive distribution: the trapezoidal integral of
   the quantile curve over tau in [0, 1], with constant extrapolation on [0, 0.001] and
   [0.999, 1]; ``predict(X, output="median")`` the median. Member averaging, the inverse target
-  transforms and the mean run on the GPU in float64; only the requested outputs are copied back.
+  transforms and the mean run in float64, on the GPU with CUDA (only the requested outputs are
+  copied back) and on the CPU with MPS, which has no float64.
 
 DataFrames are accepted: non-numeric columns are ordinal-encoded (categories in sorted order,
 unseen categories -> -1, missing values stay NaN; FirePFN handles missing values itself).
@@ -43,6 +44,8 @@ import numpy as np
 import torch
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
+
+from firepfn.device import autocast, default_device
 
 # == firepfn.model.regression.NUM_QUANTILES (not imported here: firepfn.model loads the kernels,
 # which `import firepfn` defers until a model is built)
@@ -145,10 +148,11 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         None = no cap.
     query_chunk : int, default=8192
         Query rows per forward pass.
-    precision : {"bf16", "fp16", "fp32"}, default="bf16"
-        Autocast precision on GPU.
+    precision : {"bf16", "fp16", "fp32"} or None, default=None
+        Autocast precision on GPU. None picks "bf16" with CUDA and "fp32" with MPS, where bf16 is
+        not faster.
     device : str or None
-        None picks CUDA when available.
+        None picks CUDA, then Apple MPS, then the CPU, whichever is available first.
     random_state : int, default=0
     """
 
@@ -164,7 +168,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         encoder_temp_cap: Optional[int] = 100_000,
         head_temp_cap: Optional[int] = 200_000,
         query_chunk: int = 8192,
-        precision: str = "bf16",
+        precision: Optional[str] = None,
         device: Optional[str] = None,
         random_state: int = 0,
     ):
@@ -202,11 +206,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         return model, config
 
     def _autocast(self):
-        dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(self.precision)
-        if self.precision not in ("bf16", "fp16", "fp32"):
-            raise ValueError(f"precision must be 'bf16', 'fp16' or 'fp32', got {self.precision!r}")
-        return torch.amp.autocast("cuda", enabled=dtype is not None and self.device_ != "cpu",
-                                  dtype=dtype or torch.float16)
+        return autocast(self.device_, self.precision)
 
     def _encode_frame(self, X, fit: bool) -> np.ndarray:
         """DataFrames: non-numeric columns -> ordinal codes. Arrays pass through as float32."""
@@ -251,7 +251,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         return q
 
     def _resolve_device(self) -> str:
-        return self.device or ("cuda" if torch.cuda.is_available() else "cpu")
+        return self.device or default_device()
 
     # ------------------------------------------------------------------ #
     #  warm-up
@@ -378,7 +378,8 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
                 acc = None
                 for (kind, shift), cache, (mean, scale) in zip(self.members_, self.caches_, self.norm_):
                     x_ = torch.cat([xq[..., shift:], xq[..., :shift]], dim=-1)
-                    qz = self.model_.predict_from_cache(cache, x_)[:, 0].double()           # (m, 999)
+                    qz = self.model_.predict_from_cache(cache, x_)[:, 0]                    # (m, 999)
+                    qz = (qz.cpu() if qz.device.type == "mps" else qz).double()    # MPS has no float64
                     q = self._inverse_quantiles_torch(kind, qz.mul_(scale).add_(mean))
                     acc = q if acc is None else acc.add_(q)
                 parts.append(reduce(acc.div_(len(self.members_))).cpu().numpy())

@@ -92,13 +92,13 @@ def test_ctx_caps_use_overrides_environment(monkeypatch):
 #  GPU: the released model
 # --------------------------------------------------------------------------------------------- #
 
-# The Triton kernels are vendored (firepfn/_vendor): a CUDA GPU is all they need.
-_HAS_KERNELS = torch.cuda.is_available()
+# CUDA runs the vendored Triton kernels (firepfn/_vendor), Apple MPS the plain PyTorch versions.
+_HAS_GPU = torch.cuda.is_available() or torch.backends.mps.is_available()
 
 
 def gpu(test):
-    """Mark a test as needing the GPU model; skipped without CUDA."""
-    test = pytest.mark.skipif(not _HAS_KERNELS, reason="needs a CUDA GPU")(test)
+    """Mark a test as needing the GPU model; skipped without one."""
+    test = pytest.mark.skipif(not _HAS_GPU, reason="needs a CUDA or MPS GPU")(test)
     return pytest.mark.gpu(test)
 
 

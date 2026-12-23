@@ -30,7 +30,11 @@ import torch.nn.functional as F
 from einops import rearrange, repeat
 
 # Vendored from mamba-ssm (firepfn/_vendor, see tools/vendor_kernels.py).
-from firepfn._vendor.mamba_ssm.ops.triton.layernorm_gated import RMSNorm as RMSNormGated
+from firepfn.model.mamba3_torch import GatedRMSNorm, gated_rms_norm, mamba3_siso_scan
+try:
+    from firepfn._vendor.mamba_ssm.ops.triton.layernorm_gated import RMSNorm as RMSNormGated
+except ImportError:  # no Triton (macOS): the plain PyTorch versions run instead
+    RMSNormGated = GatedRMSNorm
 
 _INT32_MAX = 2**31 - 1
 
@@ -45,6 +49,8 @@ def _gated_norm_int32_safe(norm, y, z):
     Each chunk is a separate autograd call, so the backward kernel stays in range too. Below the
     limit this is exactly one call, as before.
     """
+    if not y.is_cuda:
+        return gated_rms_norm(y, z, norm.weight, norm.eps)
     N = y.shape[-1]
     y2, z2 = y.reshape(-1, N), z.reshape(-1, N)
     stride = max(y2.stride(0), z2.stride(0), N)
@@ -62,7 +68,10 @@ from firepfn.model.stream_infer import infer_segment_rows, use_segmented_inferen
 _int32_safe.patch()
 
 # Mamba-3 SISO scan kernel (vendored from mamba-ssm 2.3.2.post1).
-from firepfn._vendor.mamba_ssm.ops.triton.mamba3.mamba3_siso_combined import mamba3_siso_combined
+try:
+    from firepfn._vendor.mamba_ssm.ops.triton.mamba3.mamba3_siso_combined import mamba3_siso_combined
+except ImportError:
+    mamba3_siso_combined = None
 
 # rope_fraction=0 at inference: skip Mamba-3's angle cumsum and Q/K rotation, which are an exact
 # identity for zero angles (FIREPFN_SKIP_ZERO_ROPE=0 restores the zero-angle path).
@@ -234,13 +243,34 @@ class Hydra2(nn.Module):
         self.C_bias._no_weight_decay = True
 
         # Gated output normalisation (unchanged from Hydra).
-        assert RMSNormGated is not None, "mamba_ssm RMSNormGated is not available"
         self.norm = RMSNormGated(
             self.d_inner, eps=1e-5, norm_before_gate=True, **factory_kwargs
         )
 
         self.out_proj = nn.Linear(self.d_inner, self.d_model, bias=bias, **factory_kwargs)
 
+
+    # ---------------------------------------------------------------------- #
+    #  Scan
+    # ---------------------------------------------------------------------- #
+
+    def _scan(self, Q, K, V, ADT, DT, Trap, Angles, state=None, return_final_states=False):
+        """The Mamba-3 scan -> (y, final state or None): the Triton kernel on CUDA, plain PyTorch
+        elsewhere. Skip and gate are applied by the caller (D=None, Z=None)."""
+        if not V.is_cuda:
+            if self.num_rope_angles:
+                raise NotImplementedError("rope_fraction > 0 needs the CUDA kernels")
+            return mamba3_siso_scan(Q, K, V, ADT, DT, Trap, self.C_bias, self.B_bias, state)
+        if mamba3_siso_combined is None:
+            raise ImportError("FirePFN needs triton on CUDA devices")
+        out = mamba3_siso_combined(
+            Q=Q, K=K, V=V, ADT=ADT, DT=DT, Trap=Trap,
+            Q_bias=self.C_bias.repeat_interleave(self.nheads // self.ngroups, dim=0),  # (nheads, d_state)
+            K_bias=self.B_bias.repeat_interleave(self.nheads // self.ngroups, dim=0),  # (nheads, d_state)
+            Angles=Angles, D=None, Z=None, chunk_size=self.chunk_size,
+            Input_States=state, return_final_states=return_final_states,
+        )
+        return (out[0], tuple(out[1:])) if return_final_states else (out, None)
 
     # ---------------------------------------------------------------------- #
     #  Forward
@@ -252,8 +282,8 @@ class Hydra2(nn.Module):
         Returns: same shape as u.
         """
         batch, seqlen, dim = u.shape
-        if seq_idx is None and use_segmented_inference(seqlen):
-            return self._forward_segmented(u, infer_segment_rows())
+        if seq_idx is None and use_segmented_inference(seqlen, u.device):
+            return self._forward_segmented(u, infer_segment_rows(u.device))
 
         z_xBC_angles = self.in_proj(u)   # (B, L, d_in_proj)
 
@@ -388,22 +418,7 @@ class Hydra2(nn.Module):
         #            the fw and bw outputs share the same gate after summing.
         #    D=None: skip connection handled manually via fc_D below.
         # ------------------------------------------------------------------ #
-        y = mamba3_siso_combined(
-            Q=Q,
-            K=K,
-            V=V,
-            ADT=ADT,
-            DT=DT,
-            Trap=Trap,
-            Q_bias=self.C_bias.repeat_interleave(self.nheads // self.ngroups, dim=0),  # (nheads, d_state)
-            K_bias=self.B_bias.repeat_interleave(self.nheads // self.ngroups, dim=0),  # (nheads, d_state)
-            Angles=Angles,
-            D=None,                  # skip handled below
-            Z=None,                  # gate handled below via RMSNormGated
-            chunk_size=self.chunk_size,
-            Input_States=None,
-            return_final_states=False,
-        )  # (2B, L, nheads, headdim)
+        y, _ = self._scan(Q, K, V, ADT, DT, Trap, Angles)  # (2B, L, nheads, headdim)
 
         # ------------------------------------------------------------------ #
         # 8. Causal shift + recombine (identical to Hydra)
@@ -486,14 +501,8 @@ class Hydra2(nn.Module):
                                  device=angles.device, dtype=torch.float32)
         else:
             Angles = angles.unsqueeze(2).expand(-1, -1, self.nheads, -1).to(torch.float32)
-        y, *final = mamba3_siso_combined(
-            Q=Q, K=K, V=V, ADT=ADT, DT=DT, Trap=Trap,
-            Q_bias=self.C_bias.repeat_interleave(self.nheads // self.ngroups, dim=0),
-            K_bias=self.B_bias.repeat_interleave(self.nheads // self.ngroups, dim=0),
-            Angles=Angles, D=None, Z=None, chunk_size=self.chunk_size,
-            Input_States=state, return_final_states=True,
-        )
-        return rearrange(y, "b l h p -> b l (h p)"), tuple(final)
+        y, final = self._scan(Q, K, V, ADT, DT, Trap, Angles, state, return_final_states=True)
+        return rearrange(y, "b l h p -> b l (h p)"), final
 
     @torch.no_grad()
     def _forward_segmented(self, u, seg):

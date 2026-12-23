@@ -340,15 +340,15 @@ class FirePFN(nn.Module):
     #  Split inference
     # ------------------------------------------------------------------ #
 
-    def _use_stream(self, n_ctx: int) -> bool:
-        thr = stream_infer.stream_ctx_rows()
+    def _use_stream(self, n_ctx: int, device) -> bool:
+        thr = stream_infer.stream_ctx_rows(device)
         return thr > 0 and n_ctx > thr and not torch.is_grad_enabled()
 
     @torch.no_grad()
     def build_context_cache(self, x_ctx: Tensor, y_ctx: Tensor) -> dict:
         """Everything the forward pass computes from the labelled rows alone.
         x_ctx (N, B, H) preprocessed features, y_ctx (N, B) labels."""
-        if self._use_stream(x_ctx.shape[0]):
+        if self._use_stream(x_ctx.shape[0], x_ctx.device):
             return self._build_context_cache_stream(x_ctx, y_ctx)
         x_bf, num_columns = self._prepare(x_ctx)
         y = self._labels(y_ctx)
@@ -403,7 +403,7 @@ class FirePFN(nn.Module):
 
         enc = self.table_encoder
         tok_bytes = B * N * (enc.num_readout + C) * enc.dim * 2          # bf16 (B, N, K + C, D) tokens
-        if stream_infer.token_buffer_fits(tok_bytes + B * N * C * 4 * 3):
+        if stream_infer.token_buffer_fits(tok_bytes + B * N * C * 4 * 3, x_bf.device):
             # The whole encoder token state fits: run the encoder once (no recompute passes); the
             # backbone / cross-attention still take the in-place, streamed paths.
             with stream_infer.phase("encoder (full token buffer)"):
@@ -418,8 +418,10 @@ class FirePFN(nn.Module):
             stream_infer._note_path(token_recompute=True)
             enc_cache = enc.encode_context_stream(
                 x_bf, y, write, num_columns=num_columns, pre=pre,
-                chunk_elems=stream_infer.stream_chunk_elems(), summary_rows=stream_infer.stream_summary_rows())
-        stream_infer.backbone_inplace(self.backbone, buf, stream_infer.infer_segment_rows(), out_fn=self.context_proj)
+                chunk_elems=stream_infer.stream_chunk_elems(x_bf.device),
+                summary_rows=stream_infer.stream_summary_rows())
+        stream_infer.backbone_inplace(self.backbone, buf, stream_infer.infer_segment_rows(x_bf.device),
+                                      out_fn=self.context_proj)
         cache = {"width": C, "num_columns": num_columns, "encoder": enc_cache, "norm": norm_stats,
                  "context_hidden": buf}
         if self.regression:
