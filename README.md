@@ -14,8 +14,8 @@ rows on one GPU.
 ## Install
 
 **Requirements:** Linux, an NVIDIA GPU with CUDA (the model runs Triton kernels), and
-Python 3.12 or 3.13. `FirePFNRegressor` also runs without CUDA, on Apple silicon (MPS) and on the
-CPU; see *Regression on a Mac* below.
+Python 3.12 or 3.13. Without CUDA it runs on Apple silicon (MPS) and on the CPU, for
+smaller tables; see *Running on a Mac or CPU* below.
 
 ```bash
 # 1. a fresh environment
@@ -77,14 +77,14 @@ Building mamba-ssm from source takes a while. A prebuilt wheel from the
 [mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
 and CUDA versions is faster: `pip install <wheel-url>` before step 4.
 
-**Regression on a Mac.** `FirePFNRegressor` uses Apple's GPU (`device="mps"`) when there is no CUDA
-device, and the CPU otherwise. The Mamba-3 scan then runs in plain PyTorch
-(`firepfn/model/mamba3_torch.py`) instead of the Triton kernel. Any PyTorch from
-2.9.1 on works, but 2.13 or newer is recommended: it is faster, fits wider tables into memory, and
-older versions can return wrong results on M1 chips
+**Running on a Mac or CPU.** `FirePFNClassifier` and `FirePFNRegressor` use Apple's GPU
+(`device="mps"`) when there is no CUDA device, and the CPU otherwise. The Mamba-3 and Gated DeltaNet
+blocks then run in plain PyTorch (`firepfn/model/mamba3_torch.py`,
+`firepfn/model/gated_deltanet_torch.py`) instead of the Triton kernels. Any PyTorch from 2.9.1 on
+works, but 2.13 or newer is recommended: it is faster, fits wider tables into memory, and older
+versions can return wrong results on M1 chips
 ([pytorch#188438](https://github.com/pytorch/pytorch/issues/188438)). This suits small and medium
-tables: on an M4 Pro, `fit` on 10,000 rows x 20 columns takes about 5 s. `FirePFNClassifier` still needs CUDA,
-because its Gated DeltaNet block has no such version.
+tables: on an M4 Pro, `fit` on 10,000 rows x 20 columns takes about 5 s.
 
 **Model weights.** The checkpoints are hosted at
 [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` and

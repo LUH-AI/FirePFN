@@ -45,6 +45,8 @@ import torch
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_is_fitted
 
+from firepfn.device import autocast, default_device
+
 # == firepfn.model.regression.NUM_QUANTILES (not imported here: firepfn.model loads the kernels,
 # which `import firepfn` defers until a model is built)
 NUM_QUANTILES = 999
@@ -204,13 +206,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         return model, config
 
     def _autocast(self):
-        kind = torch.device(self.device_).type
-        precision = self.precision or ("bf16" if kind == "cuda" else "fp32")
-        dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(precision)
-        if precision not in ("bf16", "fp16", "fp32"):
-            raise ValueError(f"precision must be 'bf16', 'fp16' or 'fp32', got {self.precision!r}")
-        return torch.amp.autocast(kind, enabled=dtype is not None and kind != "cpu",
-                                  dtype=dtype or torch.float16)
+        return autocast(self.device_, self.precision)
 
     def _encode_frame(self, X, fit: bool) -> np.ndarray:
         """DataFrames: non-numeric columns -> ordinal codes. Arrays pass through as float32."""
@@ -255,11 +251,7 @@ class FirePFNRegressor(RegressorMixin, BaseEstimator):
         return q
 
     def _resolve_device(self) -> str:
-        if self.device:
-            return self.device
-        if torch.cuda.is_available():
-            return "cuda"
-        return "mps" if torch.backends.mps.is_available() else "cpu"
+        return self.device or default_device()
 
     # ------------------------------------------------------------------ #
     #  warm-up

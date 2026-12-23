@@ -4,7 +4,7 @@
 import pytest
 import torch
 
-from firepfn import FirePFNRegressor
+from firepfn import FirePFNClassifier, FirePFNRegressor
 from firepfn.model import stream_infer
 from firepfn.model.fire_pfn import FirePFN
 from firepfn.model.mamba3_torch import mamba3_siso_scan
@@ -90,12 +90,13 @@ def test_memory_budgets_follow_the_device(monkeypatch):
 @pytest.mark.parametrize("device, precision, enabled, dtype", [
     ("cuda", None, True, torch.bfloat16), ("mps", None, False, None), ("cpu", None, False, None),
     ("mps", "bf16", True, torch.bfloat16), ("cpu", "bf16", False, None)])
-def test_default_precision_per_device(device, precision, enabled, dtype, monkeypatch):
+@pytest.mark.parametrize("estimator", [FirePFNClassifier, FirePFNRegressor])
+def test_default_precision_per_device(estimator, device, precision, enabled, dtype, monkeypatch):
     seen = {}
     monkeypatch.setattr(torch.amp, "autocast", lambda kind, enabled, dtype: seen.update(
         kind=kind, enabled=enabled, dtype=dtype))
-    reg = FirePFNRegressor(precision=precision)
-    reg.device_ = device
-    reg._autocast()
+    est = estimator(precision=precision)
+    est.device_ = device
+    est._autocast()
     assert seen["kind"] == device and seen["enabled"] is enabled
     assert dtype is None or seen["dtype"] is dtype

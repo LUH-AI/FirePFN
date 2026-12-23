@@ -51,7 +51,7 @@ def max_context_build_rows() -> int:
     from firepfn.classifier import _member_batch_rows
     from firepfn.model.stream_infer import infer_segment_rows, stream_ctx_rows
     seg = infer_segment_rows("cuda") or stream_ctx_rows("cuda") or 262144
-    return max(_member_batch_rows(), seg)
+    return max(_member_batch_rows("cuda"), seg)
 
 
 def _nb_buckets(max_tokens: int) -> list[int]:
@@ -69,7 +69,7 @@ def _is_regressor(est) -> bool:
 
 
 def _precision(est) -> str:
-    """The estimator's autocast precision on CUDA (None is the regressor's per-device default)."""
+    """The estimator's autocast precision on CUDA (None is the per-device default)."""
     return est.precision or "bf16"
 
 
@@ -77,10 +77,10 @@ def _done_key(est, device: str) -> tuple:
     return (str(device), _precision(est), "regressor" if _is_regressor(est) else "classifier")
 
 
-def signature(precision: str, regressor: bool = False) -> str:
+def signature(precision: str | None, regressor: bool = False) -> str:
     from firepfn.model import kernel_autotune as ka
     extra = {"model": "regressor"} if regressor else {}   # classifier signature unchanged
-    return ka.warmup_signature(kind="kernel_sweep", arch=ka._arch(), precision=precision,
+    return ka.warmup_signature(kind="kernel_sweep", arch=ka._arch(), precision=precision or "bf16",
                                build_rows=max_context_build_rows(),
                                infer_seg_rows=os.environ.get("FIREPFN_INFER_SEG_ROWS"), **extra)
 

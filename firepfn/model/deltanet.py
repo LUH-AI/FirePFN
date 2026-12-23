@@ -12,9 +12,13 @@ import os
 
 import torch
 import torch.nn as nn
-from firepfn._vendor.fla.layers.gated_deltanet import GatedDeltaNet  # vendored fla
 
+from firepfn.model.gated_deltanet_torch import gated_deltanet_forward
 from firepfn.model.stream_infer import infer_segment_rows, use_segmented_inference
+try:
+    from firepfn._vendor.fla.layers.gated_deltanet import GatedDeltaNet  # vendored fla
+except ImportError:  # no Triton (macOS): the plain PyTorch version runs instead
+    from firepfn.model.gated_deltanet_torch import GatedDeltaNet
 
 
 class _SegmentState:
@@ -49,6 +53,12 @@ class GatedDeltaNetBranch(nn.Module):
         )
         self.gdn.to(device=device, dtype=dtype)
 
+    def run_gdn(self, x, **kwargs):
+        """The causal layer: fla's Triton kernels on CUDA, plain PyTorch elsewhere."""
+        if x.is_cuda:
+            return self.gdn(x, **kwargs)
+        return gated_deltanet_forward(self.gdn, x, **kwargs)
+
     def _gdn_rows_per_segment(self, batch):
         """Most sequence positions one fla call may take before its int32 offsets overflow.
 
@@ -73,14 +83,14 @@ class GatedDeltaNetBranch(nn.Module):
         seg = self._gdn_rows_per_segment(x2.shape[0])
         L = x2.shape[1]
         if L <= seg:
-            o2, _, _ = self.gdn(x2, use_cache=False)
+            o2, _, _ = self.run_gdn(x2, use_cache=False)
             return o2
         state = _SegmentState()
         layer_idx = self.gdn.layer_idx
         if layer_idx is None:          # the Cache protocol compares len(cache) > layer_idx
             self.gdn.layer_idx = 0
         try:
-            outs = [self.gdn(x2[:, i:i + seg], past_key_values=state, use_cache=True)[0]
+            outs = [self.run_gdn(x2[:, i:i + seg], past_key_values=state, use_cache=True)[0]
                     for i in range(0, L, seg)]
         finally:
             self.gdn.layer_idx = layer_idx
@@ -104,7 +114,7 @@ class GatedDeltaNetBranch(nn.Module):
             state = _SegmentState()
             for s in range(0, L, seg):
                 e = min(L, s + seg)
-                o = self.gdn(x[:, s:e], past_key_values=state, use_cache=True)[0]
+                o = self.run_gdn(x[:, s:e], past_key_values=state, use_cache=True)[0]
                 if out is None:
                     out = torch.zeros(B, L, o.shape[-1], device=x.device, dtype=o.dtype)
                 hi = min(e + 1, L)
@@ -113,7 +123,7 @@ class GatedDeltaNetBranch(nn.Module):
             state = _SegmentState()
             for s in reversed(range(0, L, seg)):
                 e = min(L, s + seg)
-                o = self.gdn(torch.flip(x[:, s:e], dims=(1,)), past_key_values=state, use_cache=True)[0]
+                o = self.run_gdn(torch.flip(x[:, s:e], dims=(1,)), past_key_values=state, use_cache=True)[0]
                 o = torch.flip(o, dims=(1,))                   # bw[s:e] in original order
                 lo = max(s - 1, 0)
                 out[:, lo:e - 1] += o[:, lo - s + 1:]

@@ -31,14 +31,14 @@ import torch
 import torch.nn.functional as F
 from einops import repeat
 
+from firepfn.device import default_device
+
 
 def _device_type(device=None) -> str:
     """Type of the device the model runs on; None: the one the estimators pick by default."""
     if device is not None:
         return torch.device(device).type
-    if torch.cuda.is_available():
-        return "cuda"
-    return "mps" if torch.backends.mps.is_available() else "cpu"
+    return default_device()
 
 
 def _default(cuda: int, other: int, device=None) -> int:
@@ -473,7 +473,7 @@ def gdn_stream(m, src, buf, seg):
         for s in starts:
             e = min(L, s + seg)
             fw_state_at[s] = _clone_state(st.state)
-            o = m.gdn(src(s, e), past_key_values=st, use_cache=True)[0]
+            o = m.run_gdn(src(s, e), past_key_values=st, use_cache=True)[0]
             fw_last[s] = o[:, -1:].clone()
             del o
         del st
@@ -484,11 +484,11 @@ def gdn_stream(m, src, buf, seg):
             u = src(s, e)                              # GDN reads only rows [s, e)
             fst = _SegmentState()
             fst.state = fw_state_at.pop(s)
-            of = m.gdn(u, past_key_values=fst, use_cache=True)[0]
+            of = m.run_gdn(u, past_key_values=fst, use_cache=True)[0]
             prev = fw_last[s - seg] if s > 0 else torch.zeros_like(of[:, :1])
             out = torch.cat([prev, of[:, :-1]], dim=1)
             del of, fst
-            ob = torch.flip(m.gdn(torch.flip(u, dims=(1,)), past_key_values=bw, use_cache=True)[0], dims=(1,))
+            ob = torch.flip(m.run_gdn(torch.flip(u, dims=(1,)), past_key_values=bw, use_cache=True)[0], dims=(1,))
             nxt = bw_next if bw_next is not None else torch.zeros_like(ob[:, :1])
             out += torch.cat([ob[:, 1:], nxt], dim=1)
             bw_next = ob[:, :1].clone()

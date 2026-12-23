@@ -32,7 +32,8 @@ def make_ensemble_configurations(n_features: int, n_classes: int, n_context: int
 def apply_ensemble_member(xs: torch.Tensor, ys: torch.Tensor, config, n_context: int, n_classes: int):
     """One member's input. xs: (T, B, H) with the first n_context rows the context, ys:
     (n_context, B). Only context rows are reordered by the row shift."""
-    class_shift, feature_shift, row_shift = config
+    # as Python ints: MPS before torch 2.13 misreads a CPU scalar tensor that is a view
+    class_shift, feature_shift, row_shift = (int(s or 0) for s in config)
     xs_ = xs.clone()
     ys_ = ((ys.clone() + class_shift) % n_classes).float()
     xs_ = torch.cat([xs_[..., feature_shift:], xs_[..., :feature_shift]], dim=-1)

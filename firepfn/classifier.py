@@ -23,6 +23,8 @@ from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.preprocessing import LabelEncoder
 from sklearn.utils.validation import check_is_fitted
 
+from firepfn.device import autocast, default_device
+
 # Loaded models, keyed by (model_path, device): fitting many classifiers (e.g. the base problems of
 # a class decomposition) loads the weights once.
 _model_cache: dict = {}
@@ -78,13 +80,13 @@ def _full_windows(y: np.ndarray, n_members: int, rows: int, seed: int) -> list:
     return out
 
 
-def _member_batch_rows() -> int:
+def _member_batch_rows(device=None) -> int:
     """Context rows (members x rows) one batched context-cache build may use."""
     v = os.environ.get("FIREPFN_MEMBER_BATCH_ROWS")
     if v:
         return int(v)
     from firepfn.model.stream_infer import stream_ctx_rows
-    return stream_ctx_rows() or 262144
+    return stream_ctx_rows(device) or 262144
 
 
 class FirePFNClassifier(ClassifierMixin, BaseEstimator):
@@ -138,10 +140,11 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         Only contexts of more than ``encoder_temp_cap`` rows are affected; None = no cap.
     head_temp_cap : int or None, default=200_000
         The same for the cross-attention head's length temperature; None = no cap.
-    precision : {"bf16", "fp16", "fp32"}, default="bf16"
-        Autocast precision on GPU.
+    precision : {"bf16", "fp16", "fp32"} or None, default=None
+        Autocast precision on GPU. None picks "bf16" with CUDA and "fp32" with MPS, where bf16 is
+        not faster.
     device : str or None
-        None picks CUDA when available.
+        None picks CUDA, then Apple MPS, then the CPU, whichever is available first.
     random_state : int, default=42
     """
 
@@ -161,7 +164,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         context_sampling: str = "disjoint",
         encoder_temp_cap: Optional[int] = 65_536,
         head_temp_cap: Optional[int] = 200_000,
-        precision: str = "bf16",
+        precision: Optional[str] = None,
         device: Optional[str] = None,
         random_state: int = 42,
     ):
@@ -188,9 +191,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
     # ------------------------------------------------------------------ #
 
     def _resolve_device(self) -> str:
-        if self.device is not None:
-            return self.device
-        return "cuda" if torch.cuda.is_available() else "cpu"
+        return self.device or default_device()
 
     def _load_model(self, device: str):
         from firepfn.loading import default_model_path, load_model
@@ -211,11 +212,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         return ctx_caps.use(self.encoder_temp_cap, self.head_temp_cap)
 
     def _autocast(self):
-        dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(self.precision)
-        if self.precision not in ("bf16", "fp16", "fp32"):
-            raise ValueError(f"precision must be 'bf16', 'fp16' or 'fp32', got {self.precision!r}")
-        return torch.amp.autocast("cuda", enabled=dtype is not None and self.device_ != "cpu",
-                                  dtype=dtype or torch.float16)
+        return autocast(self.device_, self.precision)
 
     # ------------------------------------------------------------------ #
     #  warm-up
@@ -407,7 +404,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         dev = self.device_
         n_train = X_train.shape[0] if member_rows is None else len(member_rows[0])
         # Long contexts: build each member's input on the host and move only that to the GPU.
-        thr = stream_ctx_rows()
+        thr = stream_ctx_rows(dev)
         member_dev = "cpu" if thr > 0 and n_train > thr else dev
         xs = X_train.unsqueeze(1).to(member_dev)                           # (N, 1, H)
         ys = y_train.unsqueeze(1).to(member_dev)                           # (N, 1)
@@ -419,7 +416,7 @@ class FirePFNClassifier(ClassifierMixin, BaseEstimator):
         # Members share every shape, so several of them run as one batch of tables; a group's
         # context rows stay within FIREPFN_MEMBER_BATCH_ROWS (FIREPFN_MEMBER_BATCH caps the group size).
         E = len(configs)
-        g = 1 if member_dev == "cpu" else max(1, min(E, _member_batch_rows() // max(n_train, 1)))
+        g = 1 if member_dev == "cpu" else max(1, min(E, _member_batch_rows(dev) // max(n_train, 1)))
         cap = int(os.environ.get("FIREPFN_MEMBER_BATCH", 0))
         if cap > 0:
             g = min(g, cap)
