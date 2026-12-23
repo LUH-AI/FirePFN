@@ -3,8 +3,8 @@
 """Tests of FirePFNRegressor.
 
 The first group runs everywhere (CPU, no weights). The tests marked ``gpu`` fit the released
-regression model and are skipped unless a CUDA GPU and the checkpoint (downloaded from the Hugging
-Face Hub, or ``FIREPFN_REGRESSOR_MODEL_PATH``) are available.
+regression model and are skipped unless a GPU (CUDA or Apple MPS) and the checkpoint (downloaded from
+the Hugging Face Hub, or ``FIREPFN_REGRESSOR_MODEL_PATH``) are available.
 """
 import sys
 import types
@@ -80,7 +80,8 @@ def test_skewness_matches_pandas():
 # --------------------------------------------------------------------------------------------- #
 
 def gpu(test):
-    test = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA GPU")(test)
+    available = torch.cuda.is_available() or torch.backends.mps.is_available()
+    test = pytest.mark.skipif(not available, reason="needs a CUDA or MPS GPU")(test)
     return pytest.mark.gpu(test)
 
 

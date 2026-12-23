@@ -104,7 +104,7 @@ class RegressionRetrieval(nn.Module):
             q = q * tau.to(q.dtype).view(1, -1, 1, 1)
         z = z_ctx.float()
 
-        if not self.training and stream_infer.use_streamed_cross_attn(Nc):
+        if not self.training and stream_infer.use_streamed_cross_attn(Nc, query.device):
             # Very long context: keys built one chunk at a time, values [z, z^2] of that chunk (exact).
             def values(s, e):
                 zc = z[:, s:e]

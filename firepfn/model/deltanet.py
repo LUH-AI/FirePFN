@@ -125,8 +125,8 @@ class GatedDeltaNetBranch(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (B, L, D) -> (B, L, D)"""
         B = x.shape[0]
-        if use_segmented_inference(x.shape[1]):
-            return self._forward_segmented(x, min(infer_segment_rows(), self._gdn_rows_per_segment(B)))
+        if use_segmented_inference(x.shape[1], x.device):
+            return self._forward_segmented(x, min(infer_segment_rows(x.device), self._gdn_rows_per_segment(B)))
         x2 = torch.cat([x, torch.flip(x, dims=(1,))], dim=0)  # (2B, L, D): [fw | reversed-for-bw]
         o2 = self._gdn_int32_safe(x2)
         o2 = torch.roll(o2, shifts=1, dims=1)

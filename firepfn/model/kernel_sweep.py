@@ -50,7 +50,7 @@ def max_context_build_rows() -> int:
     """Largest number of context rows (members x rows) one batched context build can have."""
     from firepfn.classifier import _member_batch_rows
     from firepfn.model.stream_infer import infer_segment_rows, stream_ctx_rows
-    seg = infer_segment_rows() or stream_ctx_rows() or 262144
+    seg = infer_segment_rows("cuda") or stream_ctx_rows("cuda") or 262144
     return max(_member_batch_rows(), seg)
 
 
@@ -68,8 +68,13 @@ def _is_regressor(est) -> bool:
     return type(est).__name__ == "FirePFNRegressor"
 
 
+def _precision(est) -> str:
+    """The estimator's autocast precision on CUDA (None is the regressor's per-device default)."""
+    return est.precision or "bf16"
+
+
 def _done_key(est, device: str) -> tuple:
-    return (str(device), est.precision, "regressor" if _is_regressor(est) else "classifier")
+    return (str(device), _precision(est), "regressor" if _is_regressor(est) else "classifier")
 
 
 def signature(precision: str, regressor: bool = False) -> str:
@@ -90,7 +95,7 @@ def needed(clf, device: str) -> bool:
         return False
     if mode == "auto" and (ka.TABLE_DIR / f"{ka._arch()}.json").exists():
         return False
-    return not ka.warmup_covered(signature(clf.precision, _is_regressor(clf)))
+    return not ka.warmup_covered(signature(_precision(clf), _is_regressor(clf)))
 
 
 def ensure(clf, device: str) -> dict | None:
@@ -122,7 +127,7 @@ def sweep(clf, device: str) -> dict:
     dev = torch.device(device)
     index = dev.index if dev.index is not None else torch.cuda.current_device()
     n_rows, n_query = 256, 64
-    report: dict = {"device": str(device), "precision": clf.precision}
+    report: dict = {"device": str(device), "precision": _precision(clf)}
     _running = True
     try:
         with torch.random.fork_rng(devices=[index]), warnings.catch_warnings():
@@ -167,6 +172,6 @@ def sweep(clf, device: str) -> dict:
         for h in hooks:
             h.remove()
     _done.add(_done_key(clf, device))
-    ka.mark_warmup_covered(signature(clf.precision, _is_regressor(clf)))
+    ka.mark_warmup_covered(signature(_precision(clf), _is_regressor(clf)))
     return {**report, "nb_buckets": sorted(set(buckets) | {1}),
             "autotuned": ka.stats()["misses"] - misses, "seconds": time.perf_counter() - t0}

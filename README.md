@@ -14,7 +14,8 @@ rows on one GPU.
 ## Install
 
 **Requirements:** Linux, an NVIDIA GPU with CUDA (the model runs Triton kernels), and
-Python 3.12 or 3.13.
+Python 3.12 or 3.13. `FirePFNRegressor` also runs without CUDA, on Apple silicon (MPS) and on the
+CPU; see *Regression on a Mac* below.
 
 ```bash
 # 1. a fresh environment
@@ -75,6 +76,13 @@ The Mamba-3 and Gated DeltaNet Triton kernels are vendored from
 Building mamba-ssm from source takes a while. A prebuilt wheel from the
 [mamba releases](https://github.com/state-spaces/mamba/releases) that matches your Python, torch
 and CUDA versions is faster: `pip install <wheel-url>` before step 4.
+
+**Regression on a Mac.** `FirePFNRegressor` uses Apple's GPU (`device="mps"`) when there is no CUDA
+device, and the CPU otherwise. The Mamba-3 scan then runs in plain PyTorch
+(`firepfn/model/mamba3_torch.py`) instead of the Triton kernel. Use PyTorch 2.13 or newer: its
+attention on MPS is faster and needs about half the memory. This suits small and medium tables: on an
+M4 Pro, `fit` on 10,000 rows x 20 columns takes about 6 s. `FirePFNClassifier` still needs CUDA,
+because its Gated DeltaNet block has no such version.
 
 **Model weights.** The checkpoints are hosted at
 [huggingface.co/LUHAI/FirePFN](https://huggingface.co/LUHAI/FirePFN). `FirePFNClassifier()` and
@@ -212,7 +220,7 @@ Environment variables:
 
 | variable | default | effect |
 |---|---|---|
-| `FIREPFN_STREAM_CTX_ROWS` | `262144` | streaming mode above this many context rows; `0` disables it |
+| `FIREPFN_STREAM_CTX_ROWS` | `262144` (`16384` without CUDA) | streaming mode above this many context rows; `0` disables it |
 | `FIREPFN_STREAM_OFFLOAD` | `auto` | `auto`: host memory only when needed; `1`: always (in streaming mode); `0`: never |
 | `FIREPFN_STREAM_OFFLOAD_MARGIN_GB` | `40` | GPU memory kept free for working memory in the `auto` decision |
 | `FIREPFN_STREAM_OFFLOAD_PIN` | `1` | `0`: keep the host buffer pageable (slower copies) |

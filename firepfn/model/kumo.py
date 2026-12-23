@@ -63,6 +63,9 @@ from torch.utils.checkpoint import checkpoint
 
 # CUDA attention kernels accept at most 65,535 batch entries per call (sdm/nn/attention.py).
 _MAX_SDPA_BATCH = 65_535
+# Row / column chunk budget of the no-grad path without CUDA: MPS keeps several times a chunk in
+# temporaries, out of memory shared with the rest of the machine.
+_SMALL_CHUNK_ELEMS = 2**24
 
 from firepfn.model.triton_rmsnorm import rms_norm as _rms_norm  # noqa: E402  (F.rms_norm; fused when no grad)
 from firepfn.model.triton_rope import apply_rope as _fused_rope  # noqa: E402  (None if not applicable)
@@ -330,7 +333,8 @@ class KumoCellEmbedding(nn.Module):
         idx = self.group_index(x.shape[-1], num_columns, x.device)
         xg = self._gather(x, idx)                                           # (B, R, C, G)
         mg = self._gather(missing, idx)
-        dtype = torch.get_autocast_dtype("cuda") if x.is_cuda and torch.is_autocast_enabled("cuda") else x.dtype
+        dev = x.device.type
+        dtype = torch.get_autocast_dtype(dev) if dev != "cpu" and torch.is_autocast_enabled(dev) else x.dtype
         if categorical_mask is None or not self.categorical:
             s = self._fourier_sum(xg, self.num_freq)
             out = F.linear(s.to(dtype), self.num_lin.weight.to(dtype)) + self.group_size * self.num_lin.bias.to(dtype)
@@ -544,6 +548,7 @@ class KumoTableEncoder(nn.Module):
         Returns (rows (B, R, Kr * D), cache)."""
         B, R, C = x.shape
         K, D = self.num_readout, self.dim
+        chunk_elems = self.infer_chunk_elems if x.is_cuda else min(self.infer_chunk_elems, _SMALL_CHUNK_ELEMS)
         if cache is None:
             Rt = y_train.shape[1]
             self._check_labels(y_train)
@@ -554,7 +559,7 @@ class KumoTableEncoder(nn.Module):
         # Cell embedding in row chunks written straight into the block buffer: each row is embedded
         # independently, and the full-size fp32 Fourier temporaries (B, R, C, G, F) plus a separate
         # (B, R, C, D) cells tensor next to `buf` used to set the peak memory on wide/long tables.
-        cell_step = max(1, self.infer_chunk_elems // max(B * C * self.cell.num_freq.numel(), 1))
+        cell_step = max(1, chunk_elems // max(B * C * self.cell.num_freq.numel(), 1))
         buf = None
         for r in range(0, max(R, 1), cell_step):
             cells = self.cell(x[:, r:r + cell_step], missing[:, r:r + cell_step], num_columns,
@@ -570,13 +575,13 @@ class KumoTableEncoder(nn.Module):
         rope = self._rope(K + C)
 
         summaries = []
-        row_step = max(1, self.infer_chunk_elems // max(B * (K + C) * D, 1))
+        row_step = max(1, chunk_elems // max(B * (K + C) * D, 1))
         last = len(self.col_blocks) - 1
         lean = _lean.enabled() and buf.is_cuda and buf.dtype == torch.bfloat16
         for i, (col, row) in enumerate(zip(self.col_blocks, self.row_blocks)):
             if cache is None:
                 ctx = buf[:, :Rt, K:].transpose(1, 2)                       # (B, C, Rt, D)
-                col_step = max(1, self.infer_chunk_elems // max(B * Rt * D, 1))
+                col_step = max(1, chunk_elems // max(B * Rt * D, 1))
                 if lean:
                     summary = torch.cat([_lean.summarize_block(col.inducing_block, col.inducing_points,
                                                                ctx[:, c:c + col_step])
@@ -670,11 +675,13 @@ class KumoTableEncoder(nn.Module):
         for s in range(0, N, step):
             xc = pre(x[:, s:s + step])
             ok = torch.isfinite(xc)
-            ts = torch.where(ok, xc, 0.0).sum(1, keepdim=True, dtype=torch.float64)
-            tc = ok.sum(1, keepdim=True)
+            ts, tc = torch.where(ok, xc, 0.0), ok.sum(1, keepdim=True)
+            if ts.device.type == "mps":                                   # no float64 there
+                ts, tc = ts.cpu(), tc.cpu()
+            ts = ts.sum(1, keepdim=True, dtype=torch.float64)
             tot, cnt = (ts, tc) if tot is None else (tot + ts, cnt + tc)
             del xc, ok
-        impute_mean = (tot / cnt.clamp(min=1)).float()                    # (B, 1, C)
+        impute_mean = (tot / cnt.clamp(min=1)).float().to(x.device)       # (B, 1, C)
         key_len, key_mask = self._row_key_info(num_columns, C)
         rope = self._rope(K + C)
         last = len(self.col_blocks) - 1
